@@ -817,6 +817,7 @@ class OnlineWorkEventCreateSerializer(serializers.Serializer):
             event_date = work_date,
             event_type = EmployeeEvent.EventType.ONLINE_WORK,
             notes      = validated_data.get("reason", ""),
+            created_by = validated_data.get("created_by"),
             data={
                 "request_code":            request_code,
                 "registration_type":       "ONLINE_WORK",

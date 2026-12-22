@@ -1931,7 +1931,8 @@ class OnlineWorkRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewsets.
 
         serializer = OnlineWorkEventCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        event = serializer.save()
+        # Lưu NGƯỜI TẠO như các loại đơn khác (tự tạo -> chính NV; tạo hộ -> người bấm).
+        event = serializer.save(created_by=self._get_approver(request))
         return Response(serialize_registration_event(event), status=status.HTTP_201_CREATED)
 
     def retrieve(self, request, pk=None):
