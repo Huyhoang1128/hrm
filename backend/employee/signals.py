@@ -33,6 +33,7 @@ def capture_assignment_before_save(sender, instance, raw=False, update_fields=No
             # Điều chỉnh nhân sự (hrm/employee_change_service.py) truyền ngày hiệu lực
             changed_from=getattr(instance, '_assignment_changed_from', None),
             note=getattr(instance, '_assignment_note', ''),
+            start_date=instance.start_date,
         )
     except Exception:
         # Ghi lịch sử là phụ — không được chặn việc lưu hồ sơ nhân viên.

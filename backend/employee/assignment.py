@@ -82,15 +82,50 @@ def current_personal_shift_ids(employee_id) -> list:
     return sorted(ShiftConfig.objects.filter(apply_to_employees=employee_id).values_list('id', flat=True))
 
 
-def record_assignment_snapshot(employee_id, old_values: dict, personal_shift_ids, changed_from=None, note=''):
+# Người mới: HCNS thường cài phòng ban/vị trí/ca trong vài ngày đầu. Lần đổi ĐẦU TIÊN kể từ ngày bắt đầu,
+# nếu xảy ra trong chừng này ngày, là hoàn thiện hồ sơ chứ không phải điều chuyển → áp từ ngày bắt đầu.
+NEW_HIRE_WINDOW_DAYS = 7
+
+
+def new_hire_anchor_date(employee_id, today, start_date=None):
+    """Ngày hiệu lực cho dòng lịch sử ĐẦU TIÊN của người mới (= ngày bắt đầu làm việc), hoặc None
+    nếu áp như thường (từ hôm nay).
+
+    Chỉ khi: có ngày bắt đầu, ngày bắt đầu đã qua nhưng chưa quá NEW_HIRE_WINDOW_DAYS ngày, chưa có dòng
+    lịch sử nào từ ngày bắt đầu trở đi (trừ dòng neo vừa tạo HÔM NAY — các lần đổi trong cùng ngày gộp
+    làm một), và tháng của ngày bắt đầu chưa chốt công cho người này (không làm lệch bản chốt)."""
+    from .models import Employee, EmployeeAssignmentHistory
+
+    if start_date is None:
+        start_date = Employee.objects.filter(pk=employee_id).values_list('start_date', flat=True).first()
+    if not start_date or start_date >= today or (today - start_date).days > NEW_HIRE_WINDOW_DAYS:
+        return None
+    later = EmployeeAssignmentHistory.objects.filter(employee_id=employee_id, changed_from__gte=start_date)
+    if later.exclude(changed_from=start_date, created_at__date=today).exists():
+        return None
+    from hrm.models import WorkFinalization
+    if WorkFinalization.objects.filter(
+        employee_id=employee_id, year=start_date.year, month=start_date.month,
+    ).exists():
+        return None
+    return start_date
+
+
+def record_assignment_snapshot(employee_id, old_values: dict, personal_shift_ids, changed_from=None, note='',
+                               start_date=None):
     """Ghi phòng ban/vị trí/Team bác sĩ/hình thức/ca cá nhân CŨ trước khi đổi, áp
     cho các ngày trước `changed_from` (mặc định hôm nay; điều chỉnh nhân sự có ngày hiệu
     lực truyền đúng ngày áp dụng). Ngày đó đã có dòng thì thôi: dòng đó đã giữ dữ liệu
-    đầu ngày, các lần đổi sau trong cùng ngày không làm khác gì các ngày trước."""
+    đầu ngày, các lần đổi sau trong cùng ngày không làm khác gì các ngày trước.
+
+    Người mới (new_hire_anchor_date): lần đổi đầu tiên trong tuần đầu áp từ NGÀY BẮT ĐẦU — dữ liệu
+    cũ (thường là chưa có phòng ban) chỉ còn cho các ngày trước khi đi làm."""
     from django.utils import timezone
     from .models import EmployeeAssignmentHistory
 
-    changed_from = changed_from or timezone.localdate()
+    if not changed_from:
+        today = timezone.localdate()
+        changed_from = new_hire_anchor_date(employee_id, today, start_date) or today
     if EmployeeAssignmentHistory.objects.filter(employee_id=employee_id, changed_from=changed_from).exists():
         return None
     return EmployeeAssignmentHistory.objects.create(

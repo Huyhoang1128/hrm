@@ -1,23 +1,12 @@
 """
-Backfill Employee cho các OnboardingProcess mà dữ liệu chỉ được sửa qua nút
-"Chỉnh sửa" trên trang chi tiết onboarding (OnboardingProcessUpdateSerializer)
-— trước đây serializer đó KHÔNG có logic đồng bộ sang Employee (chỉ form tự
-điền của ứng viên qua link token mới có), nên OnboardingProcess hiển thị đầy
-đủ nhưng Employee tương ứng bị trống. Xem fix tại
-_sync_employee_from_onboarding() trong hrm/serializers.py.
+Điền bù thông tin cá nhân từ OnboardingProcess sang Employee đã liên kết khi Employee đang để TRỐNG
+(SĐT, ngày sinh, giới tính, dân tộc, quốc tịch, nơi sinh, địa chỉ, CCCD, MST, BHXH, hôn nhân, ngân hàng).
 
-Khác với backfill_unsynced_onboarding_employees.py (chỉ nhắm case sync bị
-crash giữa chừng lúc submit form, filter employee_info_completed=True), script
-này quét TẤT CẢ OnboardingProcess đã có Employee link (không cần
-employee_info_completed=True, vì HR có thể đã "Chỉnh sửa" trực tiếp mà nhân
-viên chưa từng dùng form tự điền) và chạy lại đúng hàm đồng bộ dùng chung hiện
-tại — nên phục hồi được ĐẦY ĐỦ field (kể cả liên hệ khẩn cấp, lương/phụ cấp
-thử việc... mà script cũ không phục hồi được), miễn là dữ liệu đó vẫn còn nằm
-trên OnboardingProcess.
+Cố ý:
+  • chỉ ĐIỀN CHỖ TRỐNG — onboarding là ảnh chụp lúc nhận việc, không ghi đè dữ liệu HCNS sửa sau;
+  • KHÔNG đụng phòng ban/vị trí/ngày bắt đầu/hình thức (đổi là đổi công theo ngày) và lương/thử việc.
 
-An toàn / idempotent: dùng lại _sync_employee_from_onboarding(), chỉ ghi đè
-field Employee khi OnboardingProcess có giá trị (không xoá dữ liệu Employee
-bằng giá trị rỗng) — chạy lại nhiều lần trên cùng 1 bản ghi không gây hại.
+An toàn / idempotent: chạy lại nhiều lần không đổi gì thêm.
 
 Usage:
     python manage.py backfill_onboarding_employee_sync --dry-run
@@ -31,9 +20,50 @@ import logging
 from django.core.management.base import BaseCommand
 
 from hrm.models import OnboardingProcess
-from hrm.serializers import _sync_employee_from_onboarding
 
 logger = logging.getLogger(__name__)
+
+# Trường cá nhân điền bù (field onboarding, field Employee). KHÔNG gồm phòng ban/vị trí/ngày bắt đầu/
+# hình thức và lương/thử việc.
+ONBOARDING_FILL_FIELDS = (
+    ('candidate_phone', 'phone_number'),
+    ('date_of_birth', 'date_of_birth'),
+    ('ethnicity', 'ethnicity'),
+    ('nationality', 'nationality'),
+    ('birth_place', 'birth_place'),
+    ('permanent_address', 'permanent_residence'),
+    ('current_address', 'current_address'),
+    ('citizen_id', 'cccd_number'),
+    ('tax_code', 'tax_code'),
+    ('social_insurance_number', 'social_insurance_number'),
+    ('marital_status', 'marital_status'),
+    ('bank_name', 'bank_name'),
+    ('bank_account', 'bank_account'),
+    ('bank_account_holder', 'bank_account_holder'),
+    ('bank_branch', 'bank_branch'),
+)
+
+
+def _sync_employee_from_onboarding(onboarding):
+    """Điền bù các trường cá nhân còn TRỐNG trên Employee đã liên kết từ OnboardingProcess.
+    Trả Employee (đã lưu nếu có thay đổi) hoặc None nếu chưa có nhân viên liên kết."""
+    employee = onboarding.employee if onboarding.employee_id else None
+    if employee is None:
+        return None
+    changed = []
+    for source, target in ONBOARDING_FILL_FIELDS:
+        value = getattr(onboarding, source, None)
+        if value in (None, '') or getattr(employee, target, None) not in (None, ''):
+            continue
+        setattr(employee, target, value)
+        changed.append(target)
+    gender = {'MALE': 'M', 'FEMALE': 'F', 'OTHER': 'O'}.get(onboarding.gender or '')
+    if gender and not employee.gender:
+        employee.gender = gender
+        changed.append('gender')
+    if changed:
+        employee.save(update_fields=changed)
+    return employee
 
 # Các field Employee dùng để so sánh trước/sau — chỉ để báo cáo cho HR biết
 # case nào thực sự có thay đổi, không ảnh hưởng logic đồng bộ.
@@ -58,9 +88,8 @@ def _snapshot(employee):
 
 class Command(BaseCommand):
     help = (
-        "Chạy lại _sync_employee_from_onboarding() cho mọi OnboardingProcess đã có "
-        "Employee link, để backfill các bản ghi bị lệch do trước đây nút 'Chỉnh sửa' "
-        "onboarding không đồng bộ sang Employee."
+        "Điền bù thông tin cá nhân còn trống trên Employee từ OnboardingProcess đã liên kết "
+        "(không đụng phòng ban/vị trí/ngày bắt đầu/lương)."
     )
 
     def add_arguments(self, parser):
