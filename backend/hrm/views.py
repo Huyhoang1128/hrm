@@ -997,10 +997,10 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         page = self.paginate_queryset(hr_employees)
         
         if page is not None:
-            serializer = EmployeeListSerializer(page, many=True)
+            serializer = EmployeeListSerializer(page, many=True, context=self.get_serializer_context())
             return self.get_paginated_response(serializer.data)
         
-        serializer = EmployeeListSerializer(hr_employees, many=True)
+        serializer = EmployeeListSerializer(hr_employees, many=True, context=self.get_serializer_context())
         return Response(serializer.data)
 
     @action(detail=False, methods=['get'], url_path='export-all',
@@ -1495,10 +1495,10 @@ class DepartmentViewSet(viewsets.ModelViewSet):
         page = self.paginate_queryset(employees)
 
         if page is not None:
-            serializer = EmployeeListSerializer(page, many=True)
+            serializer = EmployeeListSerializer(page, many=True, context=self.get_serializer_context())
             return self.get_paginated_response(serializer.data)
 
-        serializer = EmployeeListSerializer(employees, many=True)
+        serializer = EmployeeListSerializer(employees, many=True, context=self.get_serializer_context())
         return Response(serializer.data)
 
 
@@ -2464,10 +2464,10 @@ class PositionViewSet(viewsets.ModelViewSet):
         page = self.paginate_queryset(employees)
         
         if page is not None:
-            serializer = EmployeeListSerializer(page, many=True)
+            serializer = EmployeeListSerializer(page, many=True, context=self.get_serializer_context())
             return self.get_paginated_response(serializer.data)
         
-        serializer = EmployeeListSerializer(employees, many=True)
+        serializer = EmployeeListSerializer(employees, many=True, context=self.get_serializer_context())
         return Response(serializer.data)
 
 

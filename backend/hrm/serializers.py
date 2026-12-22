@@ -930,12 +930,44 @@ class EmployeeListSerializer(serializers.ModelSerializer):
             return get_cloudfly_presigned_url(str(obj.avatar))
         return None
 
+    # Lương / thuế / BHXH / % doanh thu: danh sách /employees/ mở cho mọi người đăng nhập
+    # (ô chọn nhân viên ở nhiều màn), nên các trường này bị ẩn (None) trừ khi người xem là
+    # Admin (is_staff / superuser), HCNS (is_hr), chính người đó, hoặc quản lý trực tiếp.
+    SENSITIVE_FIELDS = (
+        'basic_salary', 'allowance', 'salary_adjustments', 'revenue_percentage', 'profit_percentage',
+        'tax_code', 'household_code', 'social_insurance_number', 'social_insurance_contribution_level',
+        'cccd_issue_place',
+    )
+
+    def _viewer(self):
+        """(xem đủ mọi người?, id nhân viên người xem) — tính 1 lần cho cả danh sách.
+        Không có request trong context → coi như không có quyền (ẩn hết)."""
+        cached = self.context.get('_employee_list_viewer')
+        if cached is None:
+            request = self.context.get('request')
+            user = getattr(request, 'user', None)
+            if user is None or not getattr(user, 'is_authenticated', False):
+                cached = (False, None)
+            elif user.is_staff or user.is_superuser:
+                cached = (True, None)
+            else:
+                emp = Employee.objects.filter(user=user).values('id', 'is_hr').first()
+                cached = (bool(emp and emp['is_hr']), emp['id'] if emp else None)
+            self.context['_employee_list_viewer'] = cached
+        return cached
+
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if 'employment_status' in data:
             data['employment_status'] = compute_effective_employment_status(
                 instance.employment_status, instance.end_date
             )
+        full, viewer_id = self._viewer()
+        if not full and not (viewer_id is not None
+                             and viewer_id in (instance.id, getattr(instance, 'manager_id', None))):
+            for field in self.SENSITIVE_FIELDS:
+                if field in data:
+                    data[field] = None
         return data
 
 
