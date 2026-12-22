@@ -425,26 +425,30 @@ const RecruitmentCandidates: React.FC = () => {
     setSaving(true);
     setFormError(null);
     try {
+      // Sửa ứng viên: ô tuỳ chọn để trống = xoá giá trị cũ (chữ → '', số / ngày → null).
+      // Gửi undefined thì PATCH bỏ qua ô đó và backend giữ nguyên giá trị cũ.
+      const blank = editingId ? '' : undefined;
+      const none = editingId ? null : undefined;
       const baseData: CandidateCreateData = {
         full_name: form.full_name.trim(),
         email: form.email.trim(),
-        phone: form.phone || undefined,
-        gender: form.gender || undefined,
-        date_of_birth: form.date_of_birth || undefined,
-        address: form.address || undefined,
-        cv_url: form.cv_url || undefined,
-        skills: form.skills || undefined,
-        experience_years: form.experience_years ? parseInt(form.experience_years) : undefined,
-        experience_summary: form.experience_summary || undefined,
-        overall_evaluation: form.overall_evaluation || undefined,
-        education: form.education || undefined,
-        current_company: form.current_company || undefined,
-        current_position: form.current_position || undefined,
-        expected_salary: form.expected_salary ? parseFloat(form.expected_salary) : undefined,
+        phone: form.phone || blank,
+        gender: form.gender || blank,
+        date_of_birth: form.date_of_birth || none,
+        address: form.address || blank,
+        cv_url: form.cv_url || blank,
+        skills: form.skills || blank,
+        experience_years: form.experience_years ? parseInt(form.experience_years) : (editingId ? 0 : undefined),
+        experience_summary: form.experience_summary || blank,
+        overall_evaluation: form.overall_evaluation || blank,
+        education: form.education || blank,
+        current_company: form.current_company || blank,
+        current_position: form.current_position || blank,
+        expected_salary: form.expected_salary ? parseFloat(form.expected_salary) : none,
         source: form.source,
         status: form.status,
-        tags: form.tags || undefined,
-        notes: form.notes || undefined,
+        tags: form.tags || blank,
+        notes: form.notes || blank,
         referral_need: form.source === 'REFERRAL' && form.referral_need
           ? parseInt(form.referral_need, 10)
           : undefined,
@@ -458,9 +462,9 @@ const RecruitmentCandidates: React.FC = () => {
         ? (() => {
             const formData = new FormData();
             Object.entries(baseData).forEach(([key, value]) => {
-              if (value !== undefined && value !== null && value !== '') {
-                formData.append(key, String(value));
-              }
+              if (value === undefined) return;
+              // multipart không có null: chuỗi rỗng = xoá (backend nhận '' thành None với ô cho phép null).
+              formData.append(key, value === null ? '' : String(value));
             });
             if (form.cv_file instanceof File) {
               formData.append('cv_file', form.cv_file);
