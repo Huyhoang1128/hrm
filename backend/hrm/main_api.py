@@ -216,6 +216,10 @@ class EmployeeState:
         self._night_duty_shift_dates = set()
         self._auto_night_duty_counted = set()
         self._night_shift_request_dates = set()
+        # {date_str: [(phút bắt đầu, phút kết thúc)]} khung đơn Tăng ca ĐÃ DUYỆT — phần giờ
+        # chấm công nằm trong khung này không dùng để tự nhận diện ca (xem
+        # _punches_for_shift_detection). Dựng ở replay_month.
+        self._approved_overtime_windows = {}
 
     def _saturday_afternoon_workday_on(self, day) -> bool:
         """Chiều thứ 7 ngày `day` có là giờ làm (làm chiều T7 mọi tuần) không — theo
@@ -729,6 +733,39 @@ class EmployeeState:
     # ------------------------------------------------------------------
     # Tự động nhận diện ca làm thực tế theo giờ checkin/checkout
     # ------------------------------------------------------------------
+    def _punches_for_shift_detection(self, date_str, check_in_str, check_out_str):
+        """(giờ vào, giờ ra) dùng để TỰ NHẬN DIỆN ca: bỏ phần giờ nằm trong đơn Tăng ca đã
+        duyệt của ngày đó. Tăng ca là giờ ngoài ca, nên NV làm ca chiều 13-17 rồi tăng ca
+        17:00-20:15 không được nhận thành ca 13-21 và bị tính về sớm so với 21:00.
+
+        - Tăng ca nối vào cuối ngày (bắt đầu sau giờ vào) → giờ ra = giờ bắt đầu tăng ca sớm nhất.
+        - Tăng ca từ đầu ngày (bắt đầu ≤ giờ vào, kết thúc trước giờ ra) → giờ vào = giờ kết
+          thúc tăng ca muộn nhất.
+        Không có đơn / cắt xong không còn giờ làm → giữ nguyên giờ chấm."""
+        windows = self._approved_overtime_windows.get(str(date_str)) if date_str else None
+        if not windows or not check_in_str or not check_out_str:
+            return check_in_str, check_out_str
+
+        def _to_min(value):
+            parts = str(value).split(':')
+            try:
+                return int(parts[0]) * 60 + int(parts[1])
+            except (ValueError, IndexError):
+                return None
+
+        ci, co = _to_min(check_in_str), _to_min(check_out_str)
+        if ci is None or co is None or co <= ci:
+            return check_in_str, check_out_str
+        new_in, new_out = ci, co
+        for start, end in windows:
+            if start <= ci < end < co:
+                new_in = max(new_in, end)
+            elif ci < start < co:
+                new_out = min(new_out, start)
+        if new_in >= new_out or (new_in, new_out) == (ci, co):
+            return check_in_str, check_out_str
+        return f'{new_in // 60:02d}:{new_in % 60:02d}', f'{new_out // 60:02d}:{new_out % 60:02d}'
+
     def _resolve_effective_rules_for_event(self, event: Event) -> list:
         """Rule áp cho `event` = rule ca theo ngày (_resolve_shift_rules_for_event) rồi bỏ
         buổi đã được duyệt nghỉ không phép nửa ngày (_apply_half_day_absence)."""
@@ -837,8 +874,9 @@ class EmployeeState:
             if r.get('rule_type') in ('SHIFT_RULE_MORNING', 'SHIFT_RULE_AFTERNOON')
         }
 
+        detect_in, detect_out = self._punches_for_shift_detection(event_date_str, check_in_str, check_out_str)
         detected = _detect_best_matching_shift(
-            candidates, check_in_str, check_out_str,
+            candidates, detect_in, detect_out,
             current_rules_by_type=current_rules_by_type,
         )
         if not detected:
@@ -876,7 +914,13 @@ class EmployeeState:
             f"-> ghi đè rule {detected_rule_type} cho riêng ngày này"
         )
 
-        effective = [r for r in base_rules if r.get('rule_type') != detected_rule_type]
+        # Ca nhận diện là ca CẢ NGÀY (workday >= 1, vd ca 13-21) thì thay CẢ ca sáng lẫn ca
+        # chiều mặc định của ngày này. Chỉ bỏ rule cùng loại thì ca sáng mặc định vẫn khớp
+        # lượt chấm vào sớm của ca nhận diện → đi muộn > 120' → "vắng mặt 0,5" dù đủ công.
+        replaced_types = {detected_rule_type}
+        if float(override_rule['conditions']['workday'] or 0) >= 1.0:
+            replaced_types |= {'SHIFT_RULE_MORNING', 'SHIFT_RULE_AFTERNOON'}
+        effective = [r for r in base_rules if r.get('rule_type') not in replaced_types]
         effective.append(override_rule)
         return effective
 
@@ -2994,6 +3038,18 @@ class EmployeeState:
                     # Lưu date string YYYY-MM-DD
                     state._approved_off_duty_dates.add(ev.event_date.isoformat())
                     print(f"[replay_month] Phát hiện ngày Ra trực được duyệt: {ev.event_date}")
+            # Khung đơn Tăng ca đã duyệt: tự nhận diện ca bỏ qua phần giờ tăng ca
+            # (xem _punches_for_shift_detection). Đơn công tác cũng lưu dạng overtime → bỏ qua.
+            elif (
+                ev.event_type == _EE.EventType.OVERTIME
+                and (ev.data or {}).get("status") == "APPROVED"
+                and str((ev.data or {}).get("registration_type") or "OVERTIME").upper() == "OVERTIME"
+                and ev.check_in and ev.check_out
+            ):
+                start = ev.check_in.hour * 60 + ev.check_in.minute
+                end = ev.check_out.hour * 60 + ev.check_out.minute
+                if end > start:
+                    state._approved_overtime_windows.setdefault(ev.event_date.isoformat(), []).append((start, end))
 
         # Xử lý từng event theo thứ tự thời gian
         for event in events:
@@ -3085,10 +3141,15 @@ class EmployeeState:
                                     _AUTO_SHIFT_TYPE_TO_RULE_TYPE.get(sc.shift_type, 'SHIFT_RULE_MORNING'): (sc.start_time, sc.end_time)
                                     for sc in shift_configs
                                 }
-                                detected = _detect_best_matching_shift(
-                                    all_candidates,
+                                detect_in, detect_out = state._punches_for_shift_detection(
+                                    event.event_date.isoformat(),
                                     event_data.get('check_in'),
                                     event_data.get('check_out'),
+                                )
+                                detected = _detect_best_matching_shift(
+                                    all_candidates,
+                                    detect_in,
+                                    detect_out,
                                     current_rules_by_type=current_rules_by_type,
                                 )
                                 if detected:
