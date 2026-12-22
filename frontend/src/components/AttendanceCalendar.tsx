@@ -1150,7 +1150,8 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         // (compute_overtime_hours); gửi số giờ cũ lên sẽ ghi đè sai.
         await approvalService.updateRegistrationRequest(requestId, {
           ...payload,
-          ...(hasEditableTimeRange(editRequestReg)
+          // Chỉ gửi giờ khi có đủ cả hai — chuỗi rỗng sẽ xoá giờ đang lưu.
+          ...(hasEditableTimeRange(editRequestReg) && editRequestStartDraft && editRequestEndDraft
             ? { start_time: editRequestStartDraft, end_time: editRequestEndDraft }
             : {}),
         });

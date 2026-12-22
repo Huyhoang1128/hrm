@@ -997,7 +997,16 @@ const AttendanceManagement: React.FC = () => {
 
         // r.id là ID thật của EmployeeEvent (nằm ở top-level, KHÔNG có trong
         // details/r.data) — cần giữ lại để có thể gọi API huỷ/xoá đúng đơn.
-        const item = { ...details, id: r.id ?? details.id };
+        // Giờ vào/ra (và số giờ tăng ca) cũng chỉ nằm ở top-level (cột
+        // check_in/check_out của event, không có trong data) — thiếu chúng thì
+        // form "Sửa đơn" điền sẵn ô giờ rỗng và bấm Lưu là xoá mất giờ đã lưu.
+        const item = {
+          ...details,
+          id: r.id ?? details.id,
+          check_in: r.check_in ?? details.check_in,
+          check_out: r.check_out ?? details.check_out,
+          overtime_hours: r.overtime_hours ?? details.overtime_hours,
+        };
         if (!item.created_at && day.date) {
             item.created_at = new Date(day.date).toISOString(); // fake created_at for sorting if missing
         }
@@ -1280,7 +1289,9 @@ const AttendanceManagement: React.FC = () => {
         showNotify('success', 'Đã lưu thay đổi', 'Đơn đã được cập nhật thành công.');
       } else if (item._type === 'registration') {
         const payload: any = { reason: editRequestForm.reason };
-        if (hasTimeRange(item)) {
+        // Chỉ gửi giờ khi có đủ cả hai: chuỗi rỗng nghĩa là bảo backend xoá
+        // giờ đang lưu, không phải ý người dùng khi chỉ sửa lý do.
+        if (hasTimeRange(item) && editRequestForm.start_time && editRequestForm.end_time) {
           payload.start_time = editRequestForm.start_time;
           payload.end_time = editRequestForm.end_time;
         }

@@ -1662,18 +1662,24 @@ const Approvals: React.FC = () => {
   const getRequestIds = (item: any): number[] =>
     Array.isArray(item?._groupedIds) && item._groupedIds.length > 0 ? item._groupedIds : [item?.id];
 
-  const sortRequestsByCreatedAtDesc = (items: any[]) =>
-    [...(items || [])].sort((a, b) => {
-      const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
-      const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
-      return bTime - aTime;
-    });
+  /** Thứ tự DUY NHẤT của danh sách duyệt đơn: FCFS (đơn gửi trước lên trước),
+   *  trùng/thiếu created_at thì theo id. Mọi chỗ sắp xếp (hiển thị, dựng lại
+   *  state sau khi duyệt, modal duyệt hàng loạt) phải dùng chung hàm này — hai
+   *  bộ so sánh ngược chiều nhau làm danh sách nhảy thứ tự sau mỗi lần duyệt. */
+  const soSanhFcfs = (a: any, b: any) => {
+    const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
+    const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
+    if (aTime !== bTime) return aTime - bTime;
+    return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+  };
+
+  const sortRequestsFcfs = (items: any[]) => [...(items || [])].sort(soSanhFcfs);
 
   const replaceEmployeeItemsInList = (existing: any[], employeeId: number, incoming: any[]) => {
     const otherEmployees = (existing || []).filter(
       (entry) => getItemEmployeeId(entry) !== employeeId
     );
-    return sortRequestsByCreatedAtDesc([...otherEmployees, ...(incoming || [])]);
+    return sortRequestsFcfs([...otherEmployees, ...(incoming || [])]);
   };
 
   const refreshAffectedEmployeeRequests = async (item: any) => {
@@ -1683,10 +1689,10 @@ const Approvals: React.FC = () => {
       return;
     }
 
+    // Cùng tham số tháng với lần tải đầu: khi đang chọn "Tất cả" mà gửi
+    // month=0 thì backend trả rỗng và mọi đơn của nhân viên này biến mất.
     const scopedParams = {
-      day: 0,
-      month: filterMonth,
-      year: filterYear,
+      ...monthParams(),
       employee_id: employeeId,
     };
 
@@ -2383,13 +2389,8 @@ const Approvals: React.FC = () => {
     approvalItems = [...approvalItems, ...freeItems];
 
     // Sort cả 2 danh sách theo FCFS (đơn gửi sớm nhất lên đầu)
-    const fcfsSort = (a: any, b: any) => {
-      const tsA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const tsB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      return tsA - tsB;
-    };
-    approvalItems.sort(fcfsSort);
-    rejectionItems.sort(fcfsSort);
+    approvalItems.sort(soSanhFcfs);
+    rejectionItems.sort(soSanhFcfs);
 
     // Mở Modal xác nhận chi tiết
     setBulkConfirmModal({
@@ -3396,11 +3397,7 @@ const Approvals: React.FC = () => {
     const all = buildFilteredCombinedList(explanations, registrations, leaveRequests, overtimeRequests, onlineWorks, ca2ItemsForTab);
 
     // 4. Sort by created_at ascending (FCFS: đơn gửi trước hiện trước)
-    const sorted = all.sort((a, b) => {
-      const dateA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const dateB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      return dateA - dateB;
-    });
+    const sorted = [...all].sort(soSanhFcfs);
 
     // 5. Group by Department -> Position -> Employee for Accordion view
     const groups: Record<string, Record<string, Record<string, any[]>>> = {};
@@ -3485,7 +3482,7 @@ const Approvals: React.FC = () => {
       { keepManagerApproved: true },
     ).filter((item: any) => item.direct_manager_approved && !item._isCa2);
     if (all.length === 0) return null;
-    return { groups: buildDeptPosEmpGroups(all), count: all.length };
+    return { groups: buildDeptPosEmpGroups([...all].sort(soSanhFcfs)), count: all.length };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     activeTab, isAdmin, isHR,
@@ -3556,11 +3553,7 @@ const Approvals: React.FC = () => {
       attendanceExplanations, pendingRegistrations, pendingLeaveRequests, pendingOvertimeRequests, pendingOnlineWorkRequests,
       pendingCa2.map(mapCa2ToRequestItem)
     );
-    const sorted = [...all].sort((a, b) => {
-      const dateA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const dateB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      return dateA - dateB;
-    });
+    const sorted = [...all].sort(soSanhFcfs);
 
     const level1Items = sorted.filter(item => !item.direct_manager_approved);
     // Cấp 2 = đơn đã qua QLTT, đang chờ HCNS duyệt -> việc của HCNS/Admin.
