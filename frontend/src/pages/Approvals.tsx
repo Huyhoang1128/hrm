@@ -4359,11 +4359,11 @@ const Approvals: React.FC = () => {
                             handleBulkApproveItems(allItemsInDept, `phòng ${deptName}`);
                           }}
                           className="flex items-center gap-1.5 h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-md transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-                          title={`Duyệt nhanh tất cả đơn của phòng ${deptName}`}
+                          title={`Duyệt ${pendingInDept} đơn của MỌI nhân viên trong phòng ${deptName}`}
                         >
                           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                          <span className="hidden sm:inline">Duyệt nhanh</span>
-                          <span className="sm:hidden">Duyệt</span>
+                          <span className="hidden sm:inline">Duyệt nhanh {pendingInDept} đơn cả phòng</span>
+                          <span className="sm:hidden">Duyệt {pendingInDept} đơn cả phòng</span>
                         </button>
                       )}
 
@@ -4502,11 +4502,11 @@ const Approvals: React.FC = () => {
                                     handleBulkApproveItems(allItemsInPos, `vị trí ${posName}`);
                                   }}
                                   className="shrink-0 flex items-center gap-1.5 h-8 px-3 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-xs font-medium rounded-md border border-emerald-200 transition-colors disabled:opacity-50 whitespace-nowrap"
-                                  title={`Duyệt nhanh tất cả đơn của vị trí ${posName}`}
+                                  title={`Duyệt ${pendingInPos} đơn của mọi nhân viên ở vị trí ${posName}`}
                                 >
                                   <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                                  <span className="hidden sm:inline">Duyệt nhanh {pendingInPos} đơn</span>
-                                  <span className="sm:hidden">Duyệt {pendingInPos}</span>
+                                  <span className="hidden sm:inline">Duyệt nhanh {pendingInPos} đơn ở vị trí này</span>
+                                  <span className="sm:hidden">Duyệt {pendingInPos} đơn ở vị trí này</span>
                                 </button>
                               )}
                               {hasBulkApprovePermission && activeTab === 'pending' && pendingInPos > 0 && (
@@ -4997,11 +4997,10 @@ const Approvals: React.FC = () => {
                                             );
                                           })()}
                                         </div>
-                                        {/* 
-                                          QUY TẮC HIỂN THỊ: 
-                                          - Duyệt nhanh tất cả đơn (cấp nhân viên): CHỈ dành cho Admin và Nhân sự (HR).
-                                          - Quản lý (Manager) thông thường KHÔNG được sử dụng nút này để buộc phải xem chi tiết hoặc duyệt theo nhóm lớn hơn.
-                                        */}
+                                        {/* Nút cấp NHÂN VIÊN chỉ xử lý đơn của riêng người trong thẻ — nhãn
+                                            phải nói rõ phạm vi và không được nổi hơn nút cấp vị trí/phòng
+                                            (rộng hơn), kẻo người duyệt tưởng đã duyệt hết rồi để sót đơn
+                                            của người khác. Hiện khi hasBulkApprovePermission (gồm cả quản lý). */}
                                         {hasBulkApprovePermission && activeTab === 'pending' && pendingInEmp > 0 && (
                                           <div className="p-3 sm:p-4 flex flex-col sm:flex-row sm:justify-end gap-2 sm:gap-3 bg-gray-50/30 border-t border-gray-50">
                                             <button
@@ -5010,10 +5009,12 @@ const Approvals: React.FC = () => {
                                                 e.stopPropagation();
                                                 handleBulkRejectItems(items, `nhân viên ${empName}`);
                                               }}
-                                              className="flex items-center justify-center gap-2 h-10 px-3 sm:px-6 bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold rounded-lg shadow-lg shadow-rose-100 transition-all uppercase tracking-normal sm:tracking-wider disabled:opacity-50"
+                                              className="flex items-center justify-center gap-1.5 h-9 px-3 bg-rose-500 hover:bg-rose-600 text-white text-xs font-medium rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                                              title={`Chỉ từ chối đơn của ${empName}, không đụng đơn của người khác`}
                                             >
-                                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" /></svg>
-                                              Từ chối nhanh tất cả đơn
+                                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" /></svg>
+                                              <span className="hidden sm:inline">Từ chối nhanh đơn của nhân viên này</span>
+                                              <span className="sm:hidden">Từ chối đơn của NV này</span>
                                             </button>
                                             <button
                                               disabled={isBulkProcessing}
@@ -5021,11 +5022,12 @@ const Approvals: React.FC = () => {
                                                 e.stopPropagation();
                                                 handleBulkApproveItems(items, `nhân viên ${empName}`);
                                               }}
-                                              className="flex items-center justify-center gap-2 h-10 px-3 sm:px-6 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold rounded-lg shadow-lg shadow-emerald-100 transition-all uppercase tracking-normal sm:tracking-wider"
+                                              className="flex items-center justify-center gap-1.5 h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                                              title={`Chỉ duyệt ${pendingInEmp} đơn của ${empName}, không duyệt đơn của người khác`}
                                             >
-
-                                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                                              Duyệt nhanh tất cả đơn
+                                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
+                                              <span className="hidden sm:inline">Duyệt nhanh {pendingInEmp} đơn của nhân viên này</span>
+                                              <span className="sm:hidden">Duyệt {pendingInEmp} đơn của NV này</span>
                                             </button>
                                           </div>
                                         )}
