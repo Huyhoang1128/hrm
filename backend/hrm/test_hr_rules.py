@@ -260,6 +260,16 @@ class OnboardingSubmitRulesTests(TestCase):
         self.assertTrue(self._serializer(tax_code='0123456789123', old_id_number='123456789',
                                          social_insurance_number='0123456789').is_valid())
 
+    def test_social_insurance_number_10_or_12_digits(self):
+        self.assertEqual(build_rules(None)['onboarding']['social_insurance_digit_options'],
+                         list(onboarding_rules.SOCIAL_INSURANCE_DIGIT_OPTIONS))
+        self.assertTrue(self._serializer(social_insurance_number='0123456789').is_valid())
+        self.assertTrue(self._serializer(social_insurance_number='001200000001').is_valid())
+        for bad in ('01234567890', '0123456789012', '012345678', '01234567a9'):
+            serializer = self._serializer(social_insurance_number=bad)
+            self.assertFalse(serializer.is_valid(), bad)
+            self.assertIn('10 số (mã cũ) hoặc 12 số', str(serializer.errors['social_insurance_number']), bad)
+
     def test_unknown_department_rejected_and_not_created(self):
         serializer = self._serializer(sub_department='Phòng Không Có')
         self.assertFalse(serializer.is_valid())

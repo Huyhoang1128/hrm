@@ -12,6 +12,7 @@ import {
 } from '../constants/onboarding';
 import { useSystemRules, formatBytes } from '../services/systemRules.service';
 import { choiceLabel } from '../utils/hrChoices';
+import { digitOptionsError, digitsError, maxDigits } from '../utils/onboardingDigits';
 import {
   CheckCircleIcon,
   ExclamationCircleIcon,
@@ -36,16 +37,6 @@ const ageOn = (dob: Date, today: Date): number => {
 
 /** "yyyy-mm-dd" -> "dd/mm/yyyy" */
 const isoToDisplay = (iso: string): string => iso.split('-').reverse().join('/');
-
-/** Kiểm tra ô chỉ gồm chữ số, độ dài [min, max] (max mặc định = min). Chưa có số từ backend thì chỉ kiểm tra chữ số. */
-const digitsError = (val: string, min?: number, max?: number): string => {
-  if (!/^\d*$/.test(val)) return 'Chỉ được nhập số';
-  if (min === undefined) return '';
-  const hi = max ?? min;
-  if (val.length > hi) return `Tối đa ${hi} chữ số`;
-  if (val.length > 0 && val.length < min) return min === hi ? `Còn thiếu ${min - val.length} số` : `Tối thiểu ${min} chữ số`;
-  return '';
-};
 
 // ============================================
 // TYPES
@@ -461,7 +452,7 @@ export const EmployeeOnboardingForm: React.FC = () => {
       case 'old_id_number':
         return digitsError(val, formRules?.old_id_digits);
       case 'social_insurance_number':
-        return digitsError(val, formRules?.social_insurance_digits);
+        return digitOptionsError(val, formRules?.social_insurance_digit_options);
       case 'tax_code':
         return digitsError(val, formRules?.tax_code_min_digits, formRules?.tax_code_max_digits);
       case 'facebook_link':
@@ -902,7 +893,7 @@ export const EmployeeOnboardingForm: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <TF label="Mã BHXH" value={values.social_insurance_number} onChange={handleChange('social_insurance_number')} placeholder="1234567890" error={getFieldError('social_insurance_number', values.social_insurance_number)} maxLength={formRules?.social_insurance_digits} />
+              <TF label="Mã BHXH" value={values.social_insurance_number} onChange={handleChange('social_insurance_number')} placeholder="10 hoặc 12 chữ số" error={getFieldError('social_insurance_number', values.social_insurance_number)} maxLength={maxDigits(formRules?.social_insurance_digit_options)} />
               <p className="text-xs text-gray-500 mt-1">
                 (Tra cứu tại{' '}
                 <a href="https://baohiemxahoi.gov.vn/tracuu/Pages/tra-cuu-ho-gia-dinh.aspx" target="_blank" rel="noreferrer" className="text-blue-500 underline">

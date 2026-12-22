@@ -74,7 +74,8 @@ def onboarding(request):
         'phone_digits': r.PHONE_DIGITS,
         'citizen_id_digits': r.CITIZEN_ID_DIGITS,
         'old_id_digits': r.OLD_ID_DIGITS,
-        'social_insurance_digits': r.SOCIAL_INSURANCE_DIGITS,
+        # Mã BHXH: các độ dài hợp lệ (10 = mã cũ, 12 = số CCCD).
+        'social_insurance_digit_options': list(r.SOCIAL_INSURANCE_DIGIT_OPTIONS),
         'tax_code_min_digits': r.TAX_CODE_MIN_DIGITS,
         'tax_code_max_digits': r.TAX_CODE_MAX_DIGITS,
         'min_age': r.MIN_AGE,

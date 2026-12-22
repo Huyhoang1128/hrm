@@ -20,7 +20,8 @@ NAME_PATTERN = r'^[a-zA-ZÀ-ỹ\s]+$'
 PHONE_DIGITS = 10
 CITIZEN_ID_DIGITS = 12
 OLD_ID_DIGITS = 9
-SOCIAL_INSURANCE_DIGITS = 10
+# Mã BHXH: 10 số (mã cũ) hoặc 12 số (số định danh cá nhân / CCCD) — không nhận độ dài khác (vd 11).
+SOCIAL_INSURANCE_DIGIT_OPTIONS = (10, 12)
 TAX_CODE_MIN_DIGITS = 10
 TAX_CODE_MAX_DIGITS = 13
 MIN_AGE = 18
@@ -159,6 +160,14 @@ def _digits_error(value, label, min_digits, max_digits=None):
     return None
 
 
+def social_insurance_error(value):
+    """Mã BHXH phải có đúng một trong các độ dài SOCIAL_INSURANCE_DIGIT_OPTIONS."""
+    value = str(value or '')
+    if value.isdigit() and value.isascii() and len(value) in SOCIAL_INSURANCE_DIGIT_OPTIONS:
+        return None
+    return 'Mã BHXH gồm 10 số (mã cũ) hoặc 12 số (số CCCD)'
+
+
 def validate_submit(attrs, today=None):
     """Kiểm tra dữ liệu form nhận việc lúc nộp — cùng quy tắc với web. Trả {field: lỗi}."""
     today = today or date.today()
@@ -178,7 +187,6 @@ def validate_submit(attrs, today=None):
         ('emergency_contact_phone', 'Số điện thoại người liên hệ', PHONE_DIGITS, None),
         ('citizen_id', 'Số CCCD', CITIZEN_ID_DIGITS, None),
         ('old_id_number', 'Số CMND cũ', OLD_ID_DIGITS, None),
-        ('social_insurance_number', 'Mã BHXH', SOCIAL_INSURANCE_DIGITS, None),
         ('tax_code', 'Mã số thuế', TAX_CODE_MIN_DIGITS, TAX_CODE_MAX_DIGITS),
     )
     for field, label, min_digits, max_digits in digit_rules:
@@ -187,6 +195,11 @@ def validate_submit(attrs, today=None):
             err = _digits_error(str(value), label, min_digits, max_digits)
             if err:
                 errors[field] = err
+
+    if attrs.get('social_insurance_number'):
+        err = social_insurance_error(attrs['social_insurance_number'])
+        if err:
+            errors['social_insurance_number'] = err
 
     dob = attrs.get('date_of_birth')
     if dob:
