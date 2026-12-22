@@ -943,7 +943,10 @@ const Approvals: React.FC = () => {
       const pendingWfItems = Array.from(uniqueMap.values())
         .filter(item => {
           if (item.status === 'PENDING') return true;
-          if (item.status === 'APPROVED') return activeAdmin || activeHR;
+          // Tháng liền trước chỉ được gộp vào để không sót phòng CÒN CHỜ duyệt —
+          // phòng đã duyệt của tháng đó không hiện lại.
+          const isPrimaryMonth = Number(item.month) === m0 && Number(item.year) === y0;
+          if (item.status === 'APPROVED') return isPrimaryMonth && (activeAdmin || activeHR);
           return false;
         })
         .map(item => ({
@@ -1010,11 +1013,14 @@ const Approvals: React.FC = () => {
 
       const tasks = [];
 
+      // Bảng công tháng là khu vực riêng (activeSection), không thuộc tab trạng
+      // thái nào — chỉ tải ở tab Chờ duyệt thì sang "Đã duyệt"/"Từ chối" rồi mở
+      // khối này sẽ rỗng.
+      tasks.push(fetchWorkFinalizationData(emp, currentIsAdmin, currentIsHR));
+
       // Only fetch the active tab to optimize performance
       if (activeTab === 'pending') {
         tasks.push(fetchPendingRequests(signal));
-        // Work Finalization data is typically only shown/relevant in the Pending tab
-        tasks.push(fetchWorkFinalizationData(emp, currentIsAdmin, currentIsHR));
       } else if (activeTab === 'approved') {
         tasks.push(fetchApprovedRequests(signal));
         // QLTT: tab "Đã duyệt" của họ KHÔNG chỉ gồm đơn status=APPROVED — nó
