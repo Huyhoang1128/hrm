@@ -15,6 +15,7 @@ Không in trực tiếp; trả về structured result để caller xử lý
 (CLI in ra console, DRF trả về JSON).
 """
 import re
+import unicodedata
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -180,15 +181,25 @@ def resolve_department_by_code(value):
 
 
 def resolve_employee(value):
-    raw = norm(value)
+    # Chuẩn hoá NFC + gộp khoảng trắng: file tạo trên Mac lưu dấu dạng tách (NFD) nên không khớp tên.
+    raw = " ".join(unicodedata.normalize("NFC", norm(value)).split())
     if not raw:
         return None, ""
     emp = Employee.objects.filter(employee_id__iexact=raw).first()
     if emp:
         return emp, ""
-    emp = Employee.objects.filter(full_name__iexact=raw).first()
-    if emp:
-        return emp, ""
+    candidates = list(Employee.objects.filter(full_name__iexact=raw))
+    if len(candidates) > 1:
+        # Trùng tên: ưu tiên người còn làm; vẫn trùng thì bắt điền mã, không gán bừa.
+        today = timezone.localdate()
+        working = [e for e in candidates
+                   if e.employment_status != "INACTIVE" and not (e.end_date and e.end_date < today)]
+        candidates = working or candidates
+    if len(candidates) == 1:
+        return candidates[0], ""
+    if candidates:
+        codes = ", ".join(sorted(e.employee_id for e in candidates))
+        return None, f"Có {len(candidates)} nhân viên trùng tên {raw} ({codes}) — vui lòng điền mã nhân viên"
     return None, f"Không tìm thấy nhân viên: {raw}"
 
 

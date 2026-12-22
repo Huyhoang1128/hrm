@@ -1407,7 +1407,8 @@ class AssetListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Asset
         fields = [
-            'id', 'asset_code', 'name', 'asset_type', 'asset_type_display',
+            # description: màn chi tiết mở từ dòng danh sách → thiếu field này thì "Mô tả / Ghi chú" không hiện.
+            'id', 'asset_code', 'name', 'description', 'asset_type', 'asset_type_display',
             'brand', 'model', 'status', 'status_display', 'condition', 'condition_display',
             'department', 'department_name', 'dimensions', 'facility_code',
             'usage_area', 'usage_department', 'usage_department_name', 'usage_department_code',
