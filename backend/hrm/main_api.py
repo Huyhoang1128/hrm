@@ -157,9 +157,6 @@ class EmployeeState:
     _INFORMATIONAL_EFFECT_FIELDS = frozenset({"late_minutes", "early_leave_minutes", "late_penalty", "early_leave_penalty",
                                               "cong_ca_online"})
 
-    # Sanity threshold for annual leave balance (days). Values beyond this indicate bad data.
-    _MAX_REASONABLE_ANNUAL_LEAVE_DAYS = 9999
-
 
     def __init__(self, employee_code: str):
         self.employee_code = employee_code
@@ -2819,23 +2816,13 @@ class EmployeeState:
                             employee_obj, _d,
                         )
 
-        # Khởi tạo số ngày nghỉ phép năm còn lại từ Employee model
-        if employee_obj:
-            # Nếu năm trong balance khác với năm đang tính, reset về mặc định (12 ngày/năm)
-            if employee_obj.annual_leave_balance_year != year:
-                from hrm.models import CompanyConfig
-                config = CompanyConfig.objects.filter(is_active=True).order_by('-effective_from').first()
-                default_days = config.annual_leave_days_per_year if config else 12
-                employee_obj.annual_leave_balance = default_days
-                employee_obj.annual_leave_balance_year = year
-                employee_obj.save(update_fields=['annual_leave_balance', 'annual_leave_balance_year'])
-                logger.info(
-                    "[replay_month] Khởi tạo số ngày phép năm %d cho %s: %d ngày",
-                    year, employee_code, default_days,
-                )
-            state.remaining_annual_leave = float(employee_obj.annual_leave_balance)
-        else:
-            state.remaining_annual_leave = 12.0
+        # Phép năm: KHÔNG đọc/ghi Employee.annual_leave_balance ở đây (xem hrm/annual_leave.py). Trước đây lấy số dư
+        # ĐÃ LƯU làm điểm xuất phát, trừ phép của tháng rồi lưu lại → mỗi lần mở lịch / duyệt đơn lại trừ thêm một
+        # lượt. Bộ đếm bắt đầu từ mốc cố định → chạy lại bao nhiêu lần cũng cùng kết quả; phép dùng trong tháng =
+        # result["annual_leave_used"].
+        from hrm.annual_leave import annual_leave_days_per_year
+        annual_leave_opening = float(annual_leave_days_per_year())
+        state.remaining_annual_leave = annual_leave_opening
 
         # Xác định khoảng thời gian tháng
         start_date = date(year, month, 1)
@@ -3338,22 +3325,6 @@ class EmployeeState:
                     "workday": online_shift_workday(_sc),
                 }))
 
-        # Lưu số ngày phép còn lại sau khi tính toán
-        if employee_obj is not None:
-            balance_to_save = round(float(state.remaining_annual_leave), 2)
-            if abs(balance_to_save) > cls._MAX_REASONABLE_ANNUAL_LEAVE_DAYS:
-                logger.warning(
-                    "[replay_month] Giá trị remaining_annual_leave bất thường cho %s: %s ngày (năm %d) — có thể do dữ liệu event không hợp lệ",
-                    employee_code, balance_to_save, year,
-                )
-            employee_obj.annual_leave_balance = balance_to_save
-            employee_obj.annual_leave_balance_year = year
-            employee_obj.save(update_fields=['annual_leave_balance', 'annual_leave_balance_year'])
-            logger.info(
-                "[replay_month] Đã lưu số ngày phép còn lại cho %s: %s ngày (năm %d)",
-                employee_code, balance_to_save, year,
-            )
-
         # Tính công thử việc / chính thức dựa trên probation_end_date
         cong_thu_viec = 0.0
         cong_chinh_thuc = 0.0
@@ -3396,6 +3367,8 @@ class EmployeeState:
             "end_date": end_date.isoformat(),
             "cong_thu_viec": round(cong_thu_viec, 2),
             "cong_chinh_thuc": round(cong_chinh_thuc, 2),
+            # Số phép năm trừ trong tháng này (state.remaining_annual_leave = mốc − số này, KHÔNG phải số dư cả năm).
+            "annual_leave_used": round(annual_leave_opening - float(state.remaining_annual_leave), 2),
             "hinh_thuc_lam_viec": employee_obj.contract_type if employee_obj else None,
             "shift_configs": [
                 {

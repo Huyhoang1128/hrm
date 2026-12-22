@@ -38,3 +38,11 @@ class HrmConfig(AppConfig):
 
         post_save.connect(_invalidate_branch_cache, sender=BranchLocation)
         post_delete.connect(_invalidate_branch_cache, sender=BranchLocation)
+
+        # Số phép năm: tính lại khi đơn Nghỉ phép tháng tạo / duyệt / từ chối / huỷ / xoá (hrm/annual_leave.py).
+        from hrm.annual_leave import on_leave_event_changed
+        from hrm.event_models import EmployeeEvent
+        post_save.connect(on_leave_event_changed, sender=EmployeeEvent,
+                          dispatch_uid='hrm_annual_leave_refresh_save')
+        post_delete.connect(on_leave_event_changed, sender=EmployeeEvent,
+                            dispatch_uid='hrm_annual_leave_refresh_delete')

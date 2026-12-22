@@ -1900,6 +1900,10 @@ class AttendanceExplanationViewSet(BulkRejectMixin, FinalizationLockMixin, views
         # Batch update all approved events
         if to_approve_batch_all:
             EmployeeEvent.objects.bulk_update(to_approve_batch_all, ['data'])
+            # bulk_update không phát post_save → tự tính lại số phép năm cho đơn Nghỉ phép tháng vừa duyệt.
+            from .annual_leave import on_leave_event_changed
+            for ev in to_approve_batch_all:
+                on_leave_event_changed(EmployeeEvent, ev)
 
         # Recalculate attendance for all affected employees
         try:
