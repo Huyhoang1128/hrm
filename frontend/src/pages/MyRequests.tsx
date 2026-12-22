@@ -34,6 +34,7 @@ import ApprovedNotificationDialog from '../components/MyRequests/ApprovedNotific
 import PdfPreviewModal from '../components/Common/PdfPreviewModal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { EDIT_FIELD_LABELS, sortEditChanges, formatEditValue, countRealEditChanges } from '../utils/editHistory';
+import { formatDay } from '../utils/dateUtils';
 
 // localStorage key lưu danh sách ID đơn APPROVED mà NV đã xem thông báo
 const SEEN_APPROVED_STORAGE_KEY = 'myrequests_seen_approved_ids';
@@ -91,7 +92,8 @@ const toHHMM = (v: any): string => {
 const formatDate = (s: string | null) => {
   if (!s) return '—';
   try {
-    return new Date(s).toLocaleDateString('vi-VN');
+    // 'YYYY-MM-DD' giữ nguyên phần ngày — xem utils/dateUtils formatDay
+    return formatDay(s, { fallback: s });
   } catch {
     return s;
   }

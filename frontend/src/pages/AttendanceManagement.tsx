@@ -4,6 +4,7 @@ import AttendanceCalendar from '../components/AttendanceCalendar';
 import AttendanceView from './AttendanceView';
 import FinalizationLockBanner from '../components/FinalizationLockBanner';
 import { requestPeriod, shiftToPeriod, periodsOverlap, type DayPeriod } from '../utils/requestPeriod';
+import { formatDay } from '../utils/dateUtils';
 import {
   attendanceService,
   AttendanceRecord,
@@ -2535,7 +2536,7 @@ const AttendanceManagement: React.FC = () => {
                   <div className="mt-3 text-center sm:mt-0 sm:ml-4 sm:text-left w-full">
                     <div className="flex justify-between items-start">
                       <h3 className="text-base md:text-lg leading-6 font-bold text-gray-900">
-                        Chi tiết ngày {selectedDate.toLocaleDateString('vi-VN')}
+                        Chi tiết ngày {formatDay(selectedDate)}
                       </h3>
                       <button
                         onClick={handleCloseModal}
@@ -3451,7 +3452,7 @@ const AttendanceManagement: React.FC = () => {
                       <div className="mt-2">
                         <p className="text-sm text-gray-500">
                           Gửi đơn bổ sung cho ngày{' '}
-                          {selectedDate.toLocaleDateString('vi-VN')}
+                          {formatDay(selectedDate)}
                         </p>
                       </div>
                     </div>
@@ -5627,12 +5628,7 @@ const AttendanceManagement: React.FC = () => {
                         </span>
                       </div>
                       <span className="text-sm font-bold text-gray-900">
-                        {selectedDate?.toLocaleDateString('vi-VN', {
-                          weekday: 'long',
-                          year: 'numeric',
-                          month: '2-digit',
-                          day: '2-digit',
-                        })}
+                        {formatDay(selectedDate, { weekday: true })}
                       </span>
                     </div>
 
@@ -5899,8 +5895,7 @@ const AttendanceManagement: React.FC = () => {
                             })();
 
                             const dateStr = item.attendance_date || item.work_date || item.created_at;
-                            const fmtDate = (s: string) =>
-                              new Date(s).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                            const fmtDate = (s: string) => formatDay(s);
                             const isMultiDayGroup = item._groupIds?.length > 1 && item.start_date && item.end_date && item.start_date !== item.end_date;
                             const displayDate = isMultiDayGroup
                               ? `${fmtDate(item.start_date)} — ${fmtDate(item.end_date)}`

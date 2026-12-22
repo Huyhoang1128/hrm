@@ -20,6 +20,7 @@ import { EDIT_FIELD_LABELS, sortEditChanges, formatEditValue, countRealEditChang
 import deadlineExceptionService, { AppliedDeadlineException } from '../services/deadlineException.service';
 import { DeadlineExceptionBadge, DeadlineExceptionDetail } from '../components/approvals/DeadlineExceptionFlag';
 import { useNotePrompt } from '../components/NotePromptDialog';
+import { dateKey, formatDay, toCalendarDate } from '../utils/dateUtils';
 import { useSystemRules } from '../services/systemRules.service';
 import { choiceLabel } from '../utils/hrChoices';
 
@@ -1984,14 +1985,14 @@ const Approvals: React.FC = () => {
     let typeLabel = '';
     try { typeLabel = getRequestTypeLabel(item) || ''; } catch { typeLabel = ''; }
     const dateKeyStr = getRequestDateKey(item);
-    const dateLabel = dateKeyStr ? ` ngày ${dateKeyStr.split('-').reverse().join('/')}` : '';
+    const dateLabel = dateKeyStr ? ` ngày ${formatDay(dateKeyStr)}` : '';
     const verb = isApprove ? 'Đã duyệt' : 'Đã từ chối';
     let text = `${verb} đơn${typeLabel ? ` ${typeLabel}` : ''}${dateLabel} của ${who}`;
     let kind: 'success' | 'warning' = 'success';
     if (skippedDays.length > 0) {
       kind = 'warning';
       const days = skippedDays
-        .map((s) => (s.event_date ? s.event_date.split('-').reverse().join('/') : '?'))
+        .map((s) => formatDay(s.event_date, { fallback: '?' }))
         .join(', ');
       const reason = skippedDays.find((s) => s.reason)?.reason;
       text += `. Chưa ${isApprove ? 'duyệt' : 'từ chối'} được ngày ${days}${reason ? `: ${reason}` : ''}`;
@@ -2774,9 +2775,8 @@ const Approvals: React.FC = () => {
     });
   };
 
-  /** "HH:MM · dd/MM" — dùng cho thẻ đơn trên mobile. formatDate() dùng
-   *  toLocaleDateString('vi-VN') nên ra "23/9/2026" (tháng KHÔNG pad 0), cắt
-   *  chuỗi sẽ hỏng, phải tự dựng. */
+  /** "HH:MM · dd/MM" — dùng cho thẻ đơn trên mobile (formatDate() ra đủ
+   *  dd/mm/yyyy, không có giờ). */
   const formatShortDateTime = (dateString: string) => {
     if (!dateString) return '';
     const dt = new Date(dateString);
@@ -2785,11 +2785,9 @@ const Approvals: React.FC = () => {
     return `${p(dt.getHours())}:${p(dt.getMinutes())} · ${p(dt.getDate())}/${p(dt.getMonth() + 1)}`;
   };
 
-  const formatDate = (dateString: string) => {
-    if (!dateString) return 'N/A';
-    const date = new Date(dateString);
-    return date.toLocaleDateString('vi-VN');
-  };
+  // Ngày của đơn: 'YYYY-MM-DD' giữ nguyên phần ngày (không qua
+  // toLocaleDateString / 0h UTC — lệch 1 ngày trên một số máy).
+  const formatDate = (dateString: string) => formatDay(dateString, { fallback: 'N/A' });
 
   const formatDateTime = (dateString: string) => {
     if (!dateString) return 'N/A';
@@ -2968,12 +2966,7 @@ const Approvals: React.FC = () => {
     );
   };
 
-  const formatWfDate = (value: any) => {
-    if (!value) return '-';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return String(value);
-    return date.toLocaleDateString('vi-VN');
-  };
+  const formatWfDate = (value: any) => (value ? formatDay(String(value), { fallback: '-' }) : '-');
 
   const formatWfPercent = (value: any) => {
     if (value === undefined || value === null || value === '') return '-';
@@ -3021,16 +3014,8 @@ const Approvals: React.FC = () => {
   );
 
   const getRequestDateKey = (item: any) => {
-    const rawDate = getRequestDisplayDate(item);
-    if (!rawDate) return '';
-
-    const date = new Date(rawDate);
-    if (Number.isNaN(date.getTime())) return '';
-
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    const date = toCalendarDate(getRequestDisplayDate(item));
+    return date ? dateKey(date) : '';
   };
 
   const formatDateFilterLabel = (dateKey: string) => {
