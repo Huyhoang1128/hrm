@@ -21,7 +21,7 @@ RECRUITMENT_EMAIL_TEMPLATES = {
         <p>👤 <strong>Người phỏng vấn:</strong> {interviewer_names}</p>
     </div>
     
-    <p>Vui lòng chuẩn bị kỹ lưỡng và có mặt 10 phút trước giờ hẹn. Nếu bạn không thể tham gia, vui lòng liên hệ với chúng tôi soonest possible.</p>
+    <p>Vui lòng chuẩn bị kỹ lưỡng và có mặt 10 phút trước giờ hẹn. Nếu bạn không thể tham gia, vui lòng liên hệ với chúng tôi sớm nhất có thể.</p>
     
     <p>Chúc bạn phỏng vấn tốt!</p>
     <p>---<br/>
