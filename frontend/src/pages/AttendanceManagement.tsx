@@ -5703,6 +5703,9 @@ const AttendanceManagement: React.FC = () => {
                     {/* Quota Warning for Explanation */}
                     {selectedContext === 'explanation' &&
                       (() => {
+                        // Công tác / ngày đầu đi làm / lỗi máy chấm công không tính lượt giải
+                        // trình (cùng danh sách isNonQuota ở chip lý do) — không cảnh báo hết lượt.
+                        if (['business_trip', 'first_day', 'machine_error'].includes(selectedReason as string)) return false;
                         // Hạn mức theo từng loại: chỉ cảnh báo khi RỔ của lý do đang chọn đã hết
                         // (by_type[giỏ] = số của rổ chứa giỏ đó — backend tính).
                         const quota = attendanceStats?.explanation_quota;
