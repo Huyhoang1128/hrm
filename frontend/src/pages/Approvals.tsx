@@ -1423,6 +1423,11 @@ const Approvals: React.FC = () => {
   const canDeleteRequest = (req: any): boolean => {
     if (!currentEmployee || !req) return false;
 
+    // Đơn của CHÍNH người đang xem (nhóm "Đơn của Tôi"): backend báo tự huỷ được
+    // (can_self_cancel — đã xét hạn duyệt, đã qua QLTT chưa, mở khoá đặc biệt) thì
+    // hiện nút Huỷ. Endpoint huỷ vẫn là chỗ chặn thật.
+    if (getItemEmployeeId(req) === currentEmployee.id && req.can_self_cancel === true) return true;
+
     // ── Đơn nghỉ phép / nghỉ không phép: QUẢN LÝ KHÔNG CÒN QUYỀN XOÁ ──────
     // HCNS siết từ 10/2026 cùng cơ chế phạt 500k: quản lý duyệt muộn chỉ cần
     // xoá đơn là biến lỗi "Duyệt đơn quá hạn" của mình thành "Nghỉ không tạo
