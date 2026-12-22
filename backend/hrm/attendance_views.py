@@ -2086,6 +2086,10 @@ class AttendanceCalendarView(APIView):
                         "created_by_name": creator.full_name if creator else None,
                         "is_hr_created": _is_hr(creator) if creator else False,
                         "created_at": ev.created_at.isoformat() if ev.created_at else None,
+                        # Thời điểm NHÂN SỰ NỘP đơn (data.submitted_at), khác lúc dòng
+                        # được ghi vào CSDL ở đơn dựng lại / nhập theo đợt / tạo hộ.
+                        # FE ưu tiên trường này, lùi về created_at khi không có.
+                        "submitted_at": (ev.data or {}).get("submitted_at"),
                         # Cờ quyền cho UI (xem hrm/request_permissions.py) —
                         # endpoint duyệt/sửa/huỷ vẫn tự kiểm tra lại khi bấm.
                         **compute_request_permissions(
