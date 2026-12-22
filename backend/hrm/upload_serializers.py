@@ -8,6 +8,7 @@ import io
 import traceback
 import logging
 from .shift_config_utils import lone_punch_is_checkout
+from .device_attendance_views import CHECK_FIELDS, MANUAL_FIELDS_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -520,6 +521,18 @@ class AttendanceUploadSerializer(serializers.Serializer):
                     # Check for existing attendance in DB map OR already queued in this session
                     attendance_key = (employee.id, attendance_date)
                     existing_attendance = existing_attendances_map.get(attendance_key)
+                    # Giờ HCNS đã sửa tay trên HRM (lưu ở event): file không ghi đè,
+                    # chỉ điền ô còn trống.
+                    existing_event = existing_events_map.get(
+                        (employee.id, attendance_date, EmployeeEvent.EventType.ATTENDANCE))
+                    manual_fields = [
+                        f for f in CHECK_FIELDS
+                        if f in ((existing_event.data or {}).get(MANUAL_FIELDS_KEY) or [])
+                    ] if existing_event else []
+                    manual_values = {
+                        f: getattr(existing_event, f) for f in manual_fields
+                        if getattr(existing_event, f) is not None
+                    }
 
                     if existing_attendance:
                         check_in = file_check_in or existing_attendance.check_in
@@ -531,6 +544,21 @@ class AttendanceUploadSerializer(serializers.Serializer):
                     else:
                         check_in = file_check_in
                         check_out = file_check_out
+                    if manual_values:
+                        check_in = manual_values.get('check_in', check_in)
+                        check_out = manual_values.get('check_out', check_out)
+                        if (existing_attendance
+                                and (check_in, check_out) == (existing_attendance.check_in, existing_attendance.check_out)
+                                and (check_in, check_out) == (existing_event.check_in, existing_event.check_out)):
+                            results['duplicate_records'] += 1
+                            results['import_result']['duplicates'].append({
+                                'row': row_data['row_num'],
+                                'employee_code': row_data['employee_code'],
+                                'attendance_date': attendance_date,
+                                'existing_id': existing_attendance.id,
+                                'action': 'kept_manual_edit'
+                            })
+                            continue
 
                     # Determine status từ giá trị đã merge (không phải giá trị thô của file)
                     if check_in and check_out:
@@ -614,7 +642,6 @@ class AttendanceUploadSerializer(serializers.Serializer):
 
                     # Prepare EmployeeEvent data
                     event_key = (employee.id, attendance_date, EmployeeEvent.EventType.ATTENDANCE)
-                    existing_event = existing_events_map.get(event_key)
 
                     event_data = {
                         'employee': employee,
@@ -629,6 +656,9 @@ class AttendanceUploadSerializer(serializers.Serializer):
                             'import_source': 'attendance_upload'
                         }
                     }
+                    if manual_fields:
+                        # Giữ dấu sửa tay — upload thay cả data.
+                        event_data['data'][MANUAL_FIELDS_KEY] = manual_fields
 
                     if existing_event:
                         for field, value in event_data.items():

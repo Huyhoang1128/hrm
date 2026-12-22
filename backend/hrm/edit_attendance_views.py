@@ -28,6 +28,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from employee.models import Employee
+from .device_attendance_views import CHECK_FIELDS, MANUAL_FIELDS_KEY
 from .event_models import EmployeeEvent, EmployeeEventAuditLog
 from .models import EmployeePermission
 
@@ -77,6 +78,13 @@ def _parse_time(value):
 
 def _time_to_str(value):
     return value.isoformat() if value else None
+
+
+def _same_minute(a, b):
+    """Form sửa gửi HH:MM, ô không sửa cũng gửi lại giá trị đang hiện (giờ máy có giây)."""
+    if a is None or b is None:
+        return a is b
+    return (a.hour, a.minute) == (b.hour, b.minute)
 
 
 def _event_audit_values(event):
@@ -191,17 +199,22 @@ class EditAttendanceView(APIView):
 
             created = False
             if event is None:
+                event_data = {
+                    "source": "manual_edit",
+                    "last_edited_by": request.user.id,
+                    "last_edited_at": timezone.now().isoformat(),
+                }
+                # Giờ HCNS nhập: máy chấm công đẩy lên sau không ghi đè.
+                manual = [f for f, v in (("check_in", check_in), ("check_out", check_out)) if v is not None]
+                if manual:
+                    event_data[MANUAL_FIELDS_KEY] = manual
                 event = EmployeeEvent.objects.create(
                     employee=employee,
                     event_date=event_date,
                     event_type=EmployeeEvent.EventType.ATTENDANCE,
                     check_in=check_in,
                     check_out=check_out,
-                    data={
-                        "source": "manual_edit",
-                        "last_edited_by": request.user.id,
-                        "last_edited_at": timezone.now().isoformat(),
-                    },
+                    data=event_data,
                 )
                 _log_event_audit(
                     event=event,
@@ -217,15 +230,22 @@ class EditAttendanceView(APIView):
                 old_values = _event_audit_values(event)
 
                 # Cập nhật chỉ những trường được gửi lên; null dùng để xoá dữ liệu.
-                if has_check_in:
-                    event.check_in = check_in
-                if has_check_out:
-                    event.check_out = check_out
-
+                # Chỉ trường thật sự đổi giá trị mới là "sửa tay" (máy chấm công
+                # không ghi đè nữa) — form gửi lại cả ô không sửa.
                 event_data = dict(event.data or {})
+                manual = set(event_data.get(MANUAL_FIELDS_KEY) or [])
+                if has_check_in and not _same_minute(event.check_in, check_in):
+                    event.check_in = check_in
+                    manual.add("check_in")
+                if has_check_out and not _same_minute(event.check_out, check_out):
+                    event.check_out = check_out
+                    manual.add("check_out")
+
                 event_data["source"] = "manual_edit"
                 event_data["last_edited_by"] = request.user.id
                 event_data["last_edited_at"] = timezone.now().isoformat()
+                if manual:
+                    event_data[MANUAL_FIELDS_KEY] = [f for f in CHECK_FIELDS if f in manual]
                 event.data = event_data
                 new_values = _event_audit_values(event)
                 changed_fields = [
