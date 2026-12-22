@@ -1,6 +1,9 @@
 from .constant import EVENT_RULE_CATEGORY_MAP
 from hrm.event import Event
+from .attendance_day_merge import merged_times
+from .probation_policy import is_probation_on
 from .rules import RuleRegistry, get_rules_for_employee, initialize_rule_registry
+import copy
 import logging
 import math
 import datetime as _dt
@@ -52,6 +55,54 @@ def _calc_checkin_checkout_diff(check_in_str: str, check_out_str: str) -> int:
     except (TypeError, AttributeError):
         return -1
 
+
+
+def _merge_same_day_attendance(events):
+    """Gộp các event attendance cùng ngày thành 1: giờ vào sớm nhất, giờ ra muộn nhất.
+
+    Chấm qua app (checkin_is_valid=True) và máy chấm công / upload / sửa tay là các bản ghi
+    riêng. Replay từng bản thì bản nào cũng thiếu 1 đầu → "quên chấm công" (đếm 2 lần) dù đã
+    đủ cả vào lẫn ra (vd vào 08:26 qua app, ra 17:46 qua máy). Bản gộp là bản sao trong bộ
+    nhớ, không ghi DB.
+    """
+    by_day = {}
+    for ev in events:
+        if ev.event_type == "attendance":
+            by_day.setdefault(ev.event_date, []).append(ev)
+    replaced = {}
+    for same_day in by_day.values():
+        if len(same_day) < 2:
+            continue
+        merged = copy.copy(same_day[0])
+        merged.data = {k: v for k, v in (same_day[0].data or {}).items() if k not in ("check_in", "check_out")}
+        merged.check_in, merged.check_out = merged_times(same_day)
+        replaced[same_day[0].id] = merged
+        for e in same_day[1:]:
+            replaced[e.id] = None
+    if not replaced:
+        return events
+    result = []
+    for ev in events:
+        if ev.event_type == "attendance" and ev.id in replaced:
+            if replaced[ev.id] is not None:
+                result.append(replaced[ev.id])
+        else:
+            result.append(ev)
+    return result
+
+
+def _fallback_penalty(minutes: int) -> int:
+    """Bảng phạt cứng khi chưa có cấu hình quy định trong DB (không nhân hệ số).
+    -1 = muộn/sớm >= 2 tiếng → trừ 0.5 công thay vì phạt tiền."""
+    if minutes <= 10:
+        return 50_000
+    elif minutes <= 30:
+        return 100_000
+    elif minutes <= 60:
+        return 120_000
+    elif minutes < 120:
+        return 200_000
+    return -1
 
 
 # Giải trình đi muộn chỉ "cứu" được 30 phút đầu tiên; phần muộn vượt quá
@@ -107,9 +158,6 @@ class EmployeeState:
     _INFORMATIONAL_EFFECT_FIELDS = frozenset({"late_minutes", "early_leave_minutes", "late_penalty", "early_leave_penalty",
                                               "cong_ca_online"})
 
-    # Sanity threshold for annual leave balance (days). Values beyond this indicate bad data.
-    _MAX_REASONABLE_ANNUAL_LEAVE_DAYS = 9999
-
 
     def __init__(self, employee_code: str):
         self.employee_code = employee_code
@@ -148,7 +196,11 @@ class EmployeeState:
         self.remaining_annual_leave = 0.0
 
         self.calendar_result = []  # Dùng để lưu kết quả chi tiết từng ngày, có thể dùng để hiển thị lịch chấm công
+        # Ngày của event đang xử lý — _calc_penalty tra bảng phạt (AttendancePolicyVersion)
+        # hiệu lực đúng ngày vi phạm, không phải ngày tính lại.
+        self._penalty_date = None
         self._approved_off_duty_dates = set()  # Lưu các ngày đã được duyệt ra trực
+        self._off_duty_credited_dates = set()  # Ngày đã cộng 1 công ra trực (tối đa 1 công/ngày dù nhiều đơn)
         self.position_code = None  # Mã vị trí của nhân viên (e.g. "NV_TELESALE")
         # {'YYYY-MM-DD': N} — ngày NV hưởng chế độ con nhỏ, được đi muộn / về sớm thêm
         # N phút mỗi chiều (hrm/child_care_regime.py, nạp trong replay_month).
@@ -161,6 +213,9 @@ class EmployeeState:
         # (employee.DepartmentScheduleChange) thì mỗi thứ 7 theo lịch của chính ngày đó.
         # Ngày không có trong map thì dùng saturday_afternoon_always_workday.
         self._saturday_afternoon_by_date = {}
+        # Thứ 7 tuần 2/4 nghỉ chiều: công "nền" (chấm công / phép / giải trình) đã cộng theo ngày —
+        # xem _cap_saturday_half_day.
+        self._saturday_half_day_base = {}
         # Cache trong đời 1 EmployeeState (= đúng phạm vi 1 lượt replay_month
         # cho 1 nhân viên) cho get_all_candidate_shifts_for_employee — tránh
         # N+1 query lặp lại Employee+ShiftConfig scope mỗi ngày trong tháng
@@ -198,6 +253,55 @@ class EmployeeState:
         self._night_duty_shift_dates = set()
         self._auto_night_duty_counted = set()
         self._night_shift_request_dates = set()
+        # {date_str: [(phút bắt đầu, phút kết thúc)]} khung đơn Tăng ca ĐÃ DUYỆT — phần giờ
+        # chấm công nằm trong khung này không dùng để tự nhận diện ca (xem
+        # _punches_for_shift_detection). Dựng ở replay_month.
+        self._approved_overtime_windows = {}
+
+    # Thứ 7 tuần 2/4 nghỉ chiều: ngày đó tối đa 0,5 công dù đơn phép / giải trình / chấm công cộng dồn
+    # (vd phép sáng + vẫn chấm công sáng, hay phép cả ngày, đều ra 1 công). Đơn công tác / làm tại nhà
+    # buổi chiều đã duyệt vẫn được tính thêm.
+    _SATURDAY_HALF_DAY_BONUS_EXPLANATIONS = frozenset({"BUSINESS_TRIP", "WORK_FROM_HOME"})
+
+    def _is_saturday_half_day(self, day) -> bool:
+        """Thứ 7 tuần 2/4 mà người này KHÔNG làm chiều (cờ / ngoại lệ lịch của chính ngày đó)."""
+        if day.weekday() != 5 or (day.day - 1) // 7 + 1 not in (2, 4):
+            return False
+        return not self._saturday_afternoon_workday_on(day)
+
+    def _cap_saturday_half_day(self, event, effects: dict) -> dict:
+        """Chặn công "nền" của thứ 7 tuần 2/4 nghỉ chiều ở 0,5."""
+        credit = (effects.get("nua_ngay_cong") or 0) + (effects.get("ngay_du_cong") or 0)
+        if credit <= 0:
+            return effects
+        if event.event_type not in ("attendance", "leave_request", "explanation_approval"):
+            return effects  # đơn online / tăng ca / ra trực…: giữ nguyên
+        date_str = event.data.get("date")
+        try:
+            day = _dt.date.fromisoformat(str(date_str)[:10])
+        except (TypeError, ValueError):
+            return effects
+        if not self._is_saturday_half_day(day):
+            return effects
+        if (event.event_type == "explanation_approval"
+                and (event.data.get("explanation_type") or "") in self._SATURDAY_HALF_DAY_BONUS_EXPLANATIONS):
+            return effects  # công tác / làm tại nhà buổi chiều: vẫn tính thêm
+        used = self._saturday_half_day_base.get(date_str, 0.0)
+        allowed = max(0.0, 0.5 - used)
+        if credit > allowed:
+            effects = dict(effects)
+            effects.pop("ngay_du_cong", None)
+            effects["nua_ngay_cong"] = allowed
+            # Phép cả ngày vào ngày chỉ làm sáng: chỉ tính / chỉ trừ 0,5 ngày phép.
+            if (effects.get("nghi_phep") or 0) > 0.5:
+                effects["nghi_phep"] = 0.5
+            if (effects.get("remaining_annual_leave") or 0) < -0.5:
+                effects["remaining_annual_leave"] = -0.5
+            print(f"[Thứ 7 nửa ngày] {date_str}: {event.event_type} {credit:.1f} công → {allowed:.1f} "
+                  f"(thứ 7 tuần 2/4 nghỉ chiều, tối đa 0,5 công)")
+            credit = allowed
+        self._saturday_half_day_base[date_str] = used + credit
+        return effects
 
     def _saturday_afternoon_workday_on(self, day) -> bool:
         """Chiều thứ 7 ngày `day` có là giờ làm (làm chiều T7 mọi tuần) không — theo
@@ -600,9 +704,165 @@ class EmployeeState:
         return effective
 
     # ------------------------------------------------------------------
+    # Nghỉ không phép nửa ngày: bỏ buổi đã được duyệt nghỉ khỏi ca của ngày đó
+    # ------------------------------------------------------------------
+    def _half_day_absence_period(self, date_str: str):
+        """Buổi được duyệt NGHỈ KHÔNG PHÉP nửa ngày của `date_str`: 'MORNING' / 'AFTERNOON' /
+        'UNKNOWN' (đơn nửa ngày cũ không ghi buổi), hoặc None nếu ngày đó không có đơn nửa
+        ngày nào đã duyệt.
+
+        Nạp 1 query cho cả tháng, lần đầu cần tới (cache theo tháng)."""
+        if not date_str:
+            return None
+        month_key = str(date_str)[:7]
+        cache = getattr(self, "_half_day_absence_cache", None)
+        if cache is None:
+            cache = self._half_day_absence_cache = {}
+        if month_key not in cache:
+            from hrm.event_models import EmployeeEvent as _EE
+            periods = {}
+            try:
+                y, m = (int(x) for x in month_key.split("-"))
+                rows = _EE.objects.filter(
+                    employee__employee_id=self.employee_code,
+                    event_type=_EE.EventType.UNAUTHORIZED_ABSENCE,
+                    event_date__year=y, event_date__month=m,
+                    data__status="APPROVED",
+                ).values_list("event_date", "data")
+                for d, data in rows:
+                    data = data or {}
+                    period = (data.get("half_day_period") or "").upper()
+                    if period in ("MORNING", "AFTERNOON"):
+                        periods[d.isoformat()] = period
+                    elif data.get("expected_status") == "HALF_DAY":
+                        periods.setdefault(d.isoformat(), "UNKNOWN")
+            except Exception:
+                logger.exception(
+                    "[HalfDayAbsence] Lỗi nạp đơn nghỉ nửa ngày NV=%s tháng=%s -> bỏ qua",
+                    self.employee_code, month_key,
+                )
+            cache[month_key] = periods
+        return cache[month_key].get(str(date_str)[:10])
+
+    @staticmethod
+    def _midday_bounds(rules: list):
+        """(giờ hết ca sáng, giờ vào ca chiều) dạng 'HH:MM:SS' của bộ rule ca trong ngày,
+        hoặc (None, None) nếu không xác định được."""
+        shift_rules = [r for r in rules if r.get("rule_type") in ("SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON")]
+        by_type = {r.get("rule_type"): (r.get("conditions") or {}) for r in shift_rules}
+        if (
+            set(by_type) == {"SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON"}
+            and all(float(c.get("workday", 0.5)) < 1.0 for c in by_type.values())
+        ):
+            return by_type["SHIFT_RULE_MORNING"].get("end_time"), by_type["SHIFT_RULE_AFTERNOON"].get("start_time")
+        for c in by_type.values():
+            if c.get("break_start") and c.get("break_end"):
+                return c["break_start"], c["break_end"]
+        return None, None
+
+    @classmethod
+    def _actual_absence_period(cls, rules: list, period: str, check_in: str, check_out: str) -> str:
+        """Buổi nghỉ THỰC TẾ: đơn ghi nhầm buổi thì đảo lại theo giờ chấm (vd đơn "nghỉ
+        chiều" nhưng vào lúc 12:33 và làm hết buổi chiều → thật ra là nghỉ sáng; tin theo
+        đơn thì bỏ mất buổi chiều đã làm, còn 0 công)."""
+        morning_end, afternoon_start = cls._midday_bounds(rules)
+        if period == "AFTERNOON" and check_in and morning_end and str(check_in)[:8] >= str(morning_end)[:8]:
+            return "MORNING"
+        if period == "MORNING" and check_out and afternoon_start and str(check_out)[:8] <= str(afternoon_start)[:8]:
+            return "AFTERNOON"
+        return period
+
+    @staticmethod
+    def _apply_half_day_absence(rules: list, period: str) -> list:
+        """Ca của 1 ngày đã được duyệt nghỉ buổi `period` (MORNING/AFTERNOON): buổi nghỉ
+        không còn là giờ làm, nên không được tính đi muộn/về sớm hay công theo khung giờ của
+        buổi đó (vd nghỉ chiều nhưng vướng việc ra lúc 14:30 không bị tính về sớm so với giờ
+        hết ca chiều; nghỉ sáng đến lúc 11h không bị tính đi muộn). Giờ chấm thật giữ nguyên.
+
+        - Ca tách đôi (rule ca sáng + rule ca chiều): bỏ rule của buổi nghỉ.
+        - Ca liền khối có giờ nghỉ trưa (break_start/break_end): cắt ca tại giờ nghỉ trưa,
+          còn 0.5 công.
+        - Ca liền khối không có giờ nghỉ trưa: giữ nguyên (không có mốc cắt)."""
+        if period not in ("MORNING", "AFTERNOON"):
+            return rules
+        drop_type = "SHIFT_RULE_AFTERNOON" if period == "AFTERNOON" else "SHIFT_RULE_MORNING"
+        shift_rules = [r for r in rules if r.get("rule_type") in ("SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON")]
+        is_split = (
+            {r.get("rule_type") for r in shift_rules} == {"SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON"}
+            and all(float(r.get("conditions", {}).get("workday", 0.5)) < 1.0 for r in shift_rules)
+        )
+        out = []
+        for r in rules:
+            if r.get("rule_type") not in ("SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON"):
+                out.append(r)
+                continue
+            if is_split:
+                if r.get("rule_type") != drop_type:
+                    out.append(r)
+                continue
+            cond = r.get("conditions", {}) or {}
+            if float(cond.get("workday", 0.5)) >= 1.0 and cond.get("break_start") and cond.get("break_end"):
+                new_cond = dict(cond, workday=0.5)
+                if period == "AFTERNOON":
+                    new_cond["end_time"] = cond["break_start"]
+                else:
+                    new_cond["start_time"] = cond["break_end"]
+                out.append(dict(r, conditions=new_cond))
+            else:
+                out.append(r)
+        return out
+
+    # ------------------------------------------------------------------
     # Tự động nhận diện ca làm thực tế theo giờ checkin/checkout
     # ------------------------------------------------------------------
+    def _punches_for_shift_detection(self, date_str, check_in_str, check_out_str):
+        """(giờ vào, giờ ra) dùng để TỰ NHẬN DIỆN ca: bỏ phần giờ nằm trong đơn Tăng ca đã
+        duyệt của ngày đó. Tăng ca là giờ ngoài ca, nên NV làm ca chiều 13-17 rồi tăng ca
+        17:00-20:15 không được nhận thành ca 13-21 và bị tính về sớm so với 21:00.
+
+        - Tăng ca nối vào cuối ngày (bắt đầu sau giờ vào) → giờ ra = giờ bắt đầu tăng ca sớm nhất.
+        - Tăng ca từ đầu ngày (bắt đầu ≤ giờ vào, kết thúc trước giờ ra) → giờ vào = giờ kết
+          thúc tăng ca muộn nhất.
+        Không có đơn / cắt xong không còn giờ làm → giữ nguyên giờ chấm."""
+        windows = self._approved_overtime_windows.get(str(date_str)) if date_str else None
+        if not windows or not check_in_str or not check_out_str:
+            return check_in_str, check_out_str
+
+        def _to_min(value):
+            parts = str(value).split(':')
+            try:
+                return int(parts[0]) * 60 + int(parts[1])
+            except (ValueError, IndexError):
+                return None
+
+        ci, co = _to_min(check_in_str), _to_min(check_out_str)
+        if ci is None or co is None or co <= ci:
+            return check_in_str, check_out_str
+        new_in, new_out = ci, co
+        for start, end in windows:
+            if start <= ci < end < co:
+                new_in = max(new_in, end)
+            elif ci < start < co:
+                new_out = min(new_out, start)
+        if new_in >= new_out or (new_in, new_out) == (ci, co):
+            return check_in_str, check_out_str
+        return f'{new_in // 60:02d}:{new_in % 60:02d}', f'{new_out // 60:02d}:{new_out % 60:02d}'
+
     def _resolve_effective_rules_for_event(self, event: Event) -> list:
+        """Rule áp cho `event` = rule ca theo ngày (_resolve_shift_rules_for_event) rồi bỏ
+        buổi đã được duyệt nghỉ không phép nửa ngày (_apply_half_day_absence)."""
+        rules = self._resolve_shift_rules_for_event(event)
+        if event.event_type != "attendance":
+            return rules
+        period = self._half_day_absence_period(event.data.get("date"))
+        if period in ("MORNING", "AFTERNOON"):
+            period = self._actual_absence_period(
+                rules, period, event.data.get("check_in"), event.data.get("check_out"),
+            )
+            return self._apply_half_day_absence(rules, period)
+        return rules
+
+    def _resolve_shift_rules_for_event(self, event: Event) -> list:
         """
         Trả về self.rules, trừ khi:
 
@@ -696,8 +956,9 @@ class EmployeeState:
             if r.get('rule_type') in ('SHIFT_RULE_MORNING', 'SHIFT_RULE_AFTERNOON')
         }
 
+        detect_in, detect_out = self._punches_for_shift_detection(event_date_str, check_in_str, check_out_str)
         detected = _detect_best_matching_shift(
-            candidates, check_in_str, check_out_str,
+            candidates, detect_in, detect_out,
             current_rules_by_type=current_rules_by_type,
         )
         if not detected:
@@ -735,7 +996,13 @@ class EmployeeState:
             f"-> ghi đè rule {detected_rule_type} cho riêng ngày này"
         )
 
-        effective = [r for r in base_rules if r.get('rule_type') != detected_rule_type]
+        # Ca nhận diện là ca CẢ NGÀY (workday >= 1, vd ca 13-21) thì thay CẢ ca sáng lẫn ca
+        # chiều mặc định của ngày này. Chỉ bỏ rule cùng loại thì ca sáng mặc định vẫn khớp
+        # lượt chấm vào sớm của ca nhận diện → đi muộn > 120' → "vắng mặt 0,5" dù đủ công.
+        replaced_types = {detected_rule_type}
+        if float(override_rule['conditions']['workday'] or 0) >= 1.0:
+            replaced_types |= {'SHIFT_RULE_MORNING', 'SHIFT_RULE_AFTERNOON'}
+        effective = [r for r in base_rules if r.get('rule_type') not in replaced_types]
         effective.append(override_rule)
         return effective
 
@@ -757,6 +1024,9 @@ class EmployeeState:
         # --- Load rules nếu cần ---
         if not self.rules:
             self.init_rules()
+
+        # Ngày vi phạm → bảng phạt hiệu lực ngày đó (_calc_penalty).
+        self._penalty_date = self._event_date(event)
 
         # --- Snapshot TRƯỚC khi xử lý (để tính delta) ---
         state_before = {
@@ -792,9 +1062,13 @@ class EmployeeState:
         # (xem EVENT_RULE_CATEGORY_MAP ở constant.py) nên sort không đổi vị
         # trí tương đối của bất kỳ rule nào khác cho event loại attendance.
         _SHIFT_ORDER = {"SHIFT_RULE_MORNING": 0, "SHIFT_RULE_AFTERNOON": 1}
+        _SHIFT_SESSION = {"SHIFT_RULE_MORNING": "MORNING", "SHIFT_RULE_AFTERNOON": "AFTERNOON"}
         if event.event_type == "attendance":
             effective_rules = sorted(effective_rules, key=lambda r: _SHIFT_ORDER.get(r.get("rule_type"), 2))
 
+        # Buổi có lỗi đi muộn/về sớm của event này — đơn công tác nửa ngày cho buổi KHÁC vẫn
+        # được cộng công (_evaluate_explanation_approval_rule).
+        violation_sessions = []
         for rule in effective_rules:
             # Bỏ qua nếu rule không liên quan đến event này
             if not self._match_rule_for_event(event, rule):
@@ -823,6 +1097,8 @@ class EmployeeState:
                 "rule_name": rule.get("rule_name"),
                 "rule_type": rule_type,
             })
+            if effects.get("di_muon_ve_som", 0) > 0 and rule_type in _SHIFT_SESSION:
+                violation_sessions.append(_SHIFT_SESSION[rule_type])
 
         # --- Trực tối tự động: ngày làm ca có cờ counts_as_night_duty ---
         # (yêu cầu 2026-10-03: làm "Ca kinh doanh" 13-21 thì được tính 1 buổi trực
@@ -909,6 +1185,9 @@ class EmployeeState:
                 )
                 all_effects["nua_ngay_cong"] = 1.0
 
+        # --- Thứ 7 tuần 2/4 nghỉ chiều: tối đa 0,5 công (trừ đơn công tác / làm tại nhà) ---
+        all_effects = self._cap_saturday_half_day(event, all_effects)
+
         # --- Commit all effects to state ---
         self._commit_effects(all_effects)
 
@@ -938,6 +1217,7 @@ class EmployeeState:
 
             # Rules nào đã được áp dụng
             "rules_applied": applied_rules,
+            "violation_sessions": violation_sessions,
 
             # Trạng thái trước / sau khi xử lý event này
             "state_before": state_before,
@@ -953,16 +1233,31 @@ class EmployeeState:
     # ------------------------------------------------------------------
     # Helper: tính phạt theo số phút vi phạm
     # ------------------------------------------------------------------
+    @staticmethod
+    def _event_date(event):
+        """Ngày của event (event.data['date'] dạng ISO) — None nếu không đọc được."""
+        raw = (getattr(event, "data", None) or {}).get("date")
+        if isinstance(raw, _dt.datetime):
+            return raw.date()
+        if isinstance(raw, _dt.date):
+            return raw
+        try:
+            return _dt.date.fromisoformat(str(raw)[:10]) if raw else None
+        except ValueError:
+            return None
+
     def _calc_penalty(self, minutes: int, pending_violations: int = 0) -> int:
         """
         Tra mức phạt (VNĐ) từ AttendancePolicyVersion trong DB.
+        - Bảng phạt = phiên bản hiệu lực NGÀY VI PHẠM (self._penalty_date), không phải
+          ngày tính lại — tính lại tháng cũ không bị áp bảng phạt mới.
         - Áp dụng nhân đôi khi số lần ĐI MUỘN/VỀ SỚM trong tháng >= threshold
           (KHÔNG tính quên chấm công — quy tắc xác nhận 01/10/2026).
         - Trả về -1 nếu phải trừ công thay vì phạt tiền (>120 phút).
         """
         if _PolicyLoader is not None:
             try:
-                cfg = _PolicyLoader.load(_dt.date.today())
+                cfg = _PolicyLoader.load(self._penalty_date or _dt.date.today())
                 policy = cfg.get("policy", {})
                 tiers  = cfg.get("penalty_tiers", [])
                 threshold    = int(policy.get("penalty_multiplier_threshold", 7))
@@ -987,16 +1282,41 @@ class EmployeeState:
                 logger.warning("_calc_penalty: không tải được policy từ DB (%s), dùng bảng cứng", exc)
 
         # Fallback: bảng phạt cứng khi chưa có DB config
-        if minutes <= 10:
-            return 50_000
-        elif minutes <= 30:
-            return 100_000
-        elif minutes <= 60:
-            return 120_000
-        elif minutes < 120:
-            return 200_000
-        else:
-            return -1  # Sentinel: muộn/sớm >= 2 tiếng → trừ 0.5 công
+        return _fallback_penalty(minutes)
+
+    def _base_penalty(self, minutes: int):
+        """(mức phạt theo bảng CHƯA nhân hệ số lỗi thứ 7+, hệ số nhân của quy định) của
+        ngày vi phạm. Mức phạt = -1 nếu bậc đó trừ công thay vì phạt tiền."""
+        if _PolicyLoader is not None:
+            try:
+                cfg = _PolicyLoader.load(self._penalty_date or _dt.date.today())
+                multiplier_v = float(cfg.get("policy", {}).get("penalty_multiplier_value", 2.0))
+                fine, work_ded = _PolicyLoader.lookup_penalty(minutes, False, cfg.get("penalty_tiers", []))
+                return (-1 if work_ded > 0 else int(fine)), multiplier_v
+            except Exception as exc:
+                logger.warning("_base_penalty: không tải được policy từ DB (%s), dùng bảng cứng", exc)
+        # Bảng cứng (fallback của _calc_penalty) không nhân hệ số.
+        return _fallback_penalty(minutes), 1.0
+
+    def _penalty_after_grace(self, original_penalty: int, actual_minutes: int, remaining_minutes: int) -> int:
+        """Tiền phạt còn phải chịu cho phần phút vượt 30 phút được giải trình "cứu".
+
+        Phần còn lại tính theo bậc của số phút còn lại, với ĐÚNG hệ số đã áp cho lần vi
+        phạm đó vào ngày vi phạm — không phải hệ số lúc đơn được duyệt (lúc đó bộ đếm đi
+        muộn/về sớm của tháng đã cao hơn, dễ bị coi là lỗi thứ 7+ và nhân đôi, khiến phần
+        còn lại vượt cả tiền phạt gốc → hoàn 0đ).
+
+        Hệ số của ngày vi phạm suy ra từ chính tiền phạt gốc: gốc >= bậc của số phút thực
+        tế x hệ số → hôm đó đã bị nhân. Không bao giờ vượt tiền phạt gốc. Phần còn lại rơi
+        vào bậc trừ công (> 120') thì giữ nguyên tiền phạt gốc.
+        """
+        base_remaining, multiplier_v = self._base_penalty(remaining_minutes)
+        if base_remaining == -1:
+            return original_penalty
+        base_actual, _ = self._base_penalty(actual_minutes)
+        doubled = base_actual > 0 and multiplier_v > 1 and original_penalty >= base_actual * multiplier_v
+        multiplier = multiplier_v if doubled else 1.0
+        return min(original_penalty, int(base_remaining * multiplier))
 
     def _get_penalty_for_date(self, event_date: str, explanation_type: str = None) -> int:
         """Tính tiền phạt đã áp dụng cho một ngày (hoặc từng loại đi muộn/về sớm cụ thể)."""
@@ -1623,11 +1943,21 @@ class EmployeeState:
         
         # --- Xử lý riêng cho RA TRỰC (OFF_DUTY) ---
         if registration_type == "OFF_DUTY" or event.event_type == "off_duty":
+            event_date = event.data.get("date")
+
+            # Tối đa 1 công/ngày: nhiều đơn Ra trực cùng ngày (kể cả đơn nhập trùng) không
+            # cộng dồn thành 2 công. Đơn thứ 2 trở đi bỏ qua hoàn toàn (công + xoá phạt đã do
+            # đơn đầu xử lý).
+            if event_date and event_date in self._off_duty_credited_dates:
+                print(f"[Overtime Rule] Đơn Ra trực ({event_date}) -> đã tính 1 công ra trực hôm nay, bỏ qua đơn trùng")
+                return {}
+
             # Ra trực mặc định được tính 1 công và ghi đè các lỗi khác (đã skip ở shift rules)
             effects["nua_ngay_cong"] = 1.0
-            
+            if event_date:
+                self._off_duty_credited_dates.add(event_date)
+
             # Xóa triệt để các lỗi phạt nếu có (đảm bảo an toàn nếu shift rules chưa skip)
-            event_date = event.data.get("date")
             if event_date:
                 penalty_on_day = self._get_penalty_for_date(event_date)
                 if penalty_on_day > 0:
@@ -1846,6 +2176,15 @@ class EmployeeState:
                 self._quota_rules_cache = {'mode': 'COMBINED'}
         return self._quota_rules_cache
 
+    def _day_violation_sessions(self, event_date: str) -> set:
+        """Các buổi (MORNING / AFTERNOON) có lỗi đi muộn/về sớm của 1 ngày trong calendar_result."""
+        return {
+            session
+            for entry in self.calendar_result
+            if entry.get("date") == event_date
+            for session in entry.get("violation_sessions") or ()
+        }
+
     def _count_day_violations(self, event_date: str):
         """(số lỗi muộn/sớm, số lỗi quên CC) còn lại (net) của 1 ngày trong calendar_result."""
         v = f = 0
@@ -1983,12 +2322,12 @@ class EmployeeState:
                 ):
                     actual_late_minutes = self._get_late_minutes_for_date(event_date, explanation_type)
                     remaining_minutes = max(0, actual_late_minutes - LATE_EXPLANATION_GRACE_MINUTES)
-                    remaining_penalty = self._calc_penalty(remaining_minutes) if remaining_minutes > 0 else 0
-                    if remaining_penalty == -1:
-                        # Sentinel "trừ công thay vì phạt tiền" (>120 phút) - trường hợp
-                        # hiếm (muộn/sớm gốc phải > 150 phút); không xử lý trừ công ở đây,
-                        # chỉ giữ lại phạt tiền gốc cho phần vượt để tránh miễn phạt sai.
-                        remaining_penalty = penalty_to_remove
+                    # Hệ số x2 lấy theo ngày vi phạm, không theo lúc duyệt; phần còn lại rơi
+                    # vào bậc trừ công thì giữ nguyên phạt gốc — xem _penalty_after_grace.
+                    remaining_penalty = (
+                        self._penalty_after_grace(penalty_to_remove, actual_late_minutes, remaining_minutes)
+                        if remaining_minutes > 0 else 0
+                    )
                     penalty_to_remove = max(0, penalty_to_remove - remaining_penalty)
                     logger.info(
                         "[Explanation Approval Rule] %s %s: %d phút, cứu %d phút đầu, "
@@ -2237,6 +2576,20 @@ class EmployeeState:
                                 start_time, end_time,
                             )
 
+                # Quên chấm công vào ngày đã được duyệt nghỉ không phép nửa ngày: giờ vào/ra
+                # thật có thể lấn sang buổi nghỉ (vd nghỉ chiều nhưng vướng việc, ra 14:30) —
+                # timeline dài không có nghĩa là làm đủ ngày. Tối đa 0.5 công.
+                if (
+                    explanation_type in ("FORGOT", "INCOMPLETE_ATTENDANCE", "MACHINE_ERROR")
+                    and target_credit > 0.5
+                    and self._half_day_absence_period(event_date)
+                ):
+                    logger.info(
+                        "[Explanation Approval Rule] %s đã duyệt nghỉ nửa ngày -> giới hạn 0.5 công (timeline cho %.1f)",
+                        event_date, target_credit,
+                    )
+                    target_credit = 0.5
+
                 if is_over_quota:
                     target_credit -= over_quota_deduction
                     target_credit = max(target_credit, 0.0)  # Chống công âm
@@ -2268,7 +2621,21 @@ class EmployeeState:
                 # trình ra 0.5 công (làm 4.5h, dưới ngưỡng 5.5h) -> needed=max(0, 0.5-0.5)=0,
                 # cả ngày chỉ còn 0.5 công thay vì đúng ra 1.0 (NV80023, 03/9/2026).
                 is_partial_credit_type = is_half_day_expected or explanation_type in ("INCOMPLETE_ATTENDANCE", "MACHINE_ERROR")
-                if is_additive_half_day_type and is_partial_credit_type and day_violations == 0:
+                # Đơn nửa ngày ghi rõ buổi và lỗi muộn/sớm của ngày nằm ở buổi KHÁC → existing_credit
+                # là công của buổi còn lại, đơn vẫn bù cho buổi của nó (vd muộn 1 phút buổi sáng +
+                # công tác buổi chiều → 1 công, không phải 0.5). Đơn trùng buổi bị lỗi hoặc đơn cũ
+                # không ghi buổi giữ quy tắc cũ.
+                request_period = (event.data.get("half_day_period") or "").upper()
+                violation_sessions = self._day_violation_sessions(event_date) if event_date else set()
+                violation_in_other_session = (
+                    day_violations > 0
+                    and request_period in ("MORNING", "AFTERNOON")
+                    and bool(violation_sessions)
+                    and request_period not in violation_sessions
+                )
+                if is_additive_half_day_type and is_partial_credit_type and (
+                    day_violations == 0 or violation_in_other_session
+                ):
                     needed = max(0.0, min(1.0, existing_credit + target_credit) - existing_credit)
                 else:
                     needed = max(0.0, target_credit - existing_credit)
@@ -2450,23 +2817,13 @@ class EmployeeState:
                             employee_obj, _d,
                         )
 
-        # Khởi tạo số ngày nghỉ phép năm còn lại từ Employee model
-        if employee_obj:
-            # Nếu năm trong balance khác với năm đang tính, reset về mặc định (12 ngày/năm)
-            if employee_obj.annual_leave_balance_year != year:
-                from hrm.models import CompanyConfig
-                config = CompanyConfig.objects.filter(is_active=True).order_by('-effective_from').first()
-                default_days = config.annual_leave_days_per_year if config else 12
-                employee_obj.annual_leave_balance = default_days
-                employee_obj.annual_leave_balance_year = year
-                employee_obj.save(update_fields=['annual_leave_balance', 'annual_leave_balance_year'])
-                logger.info(
-                    "[replay_month] Khởi tạo số ngày phép năm %d cho %s: %d ngày",
-                    year, employee_code, default_days,
-                )
-            state.remaining_annual_leave = float(employee_obj.annual_leave_balance)
-        else:
-            state.remaining_annual_leave = 12.0
+        # Phép năm: KHÔNG đọc/ghi Employee.annual_leave_balance ở đây (xem hrm/annual_leave.py). Trước đây lấy số dư
+        # ĐÃ LƯU làm điểm xuất phát, trừ phép của tháng rồi lưu lại → mỗi lần mở lịch / duyệt đơn lại trừ thêm một
+        # lượt. Bộ đếm bắt đầu từ mốc cố định → chạy lại bao nhiêu lần cũng cùng kết quả; phép dùng trong tháng =
+        # result["annual_leave_used"].
+        from hrm.annual_leave import annual_leave_days_per_year
+        annual_leave_opening = float(annual_leave_days_per_year())
+        state.remaining_annual_leave = annual_leave_opening
 
         # Xác định khoảng thời gian tháng
         start_date = date(year, month, 1)
@@ -2648,6 +3005,7 @@ class EmployeeState:
                     _seen_approvals.add(key)
             _deduplicated_events.append(ev)
         raw_events = _deduplicated_events
+        raw_events = _merge_same_day_attendance(raw_events)
 
         # Event duyệt giải trình được xếp theo NGÀY HR DUYỆT (để tính quota đúng thứ
         # tự), nên nếu để nó trừ lỗi luôn thì các ngày vi phạm nằm giữa ngày vi phạm
@@ -2756,6 +3114,18 @@ class EmployeeState:
                     # Lưu date string YYYY-MM-DD
                     state._approved_off_duty_dates.add(ev.event_date.isoformat())
                     print(f"[replay_month] Phát hiện ngày Ra trực được duyệt: {ev.event_date}")
+            # Khung đơn Tăng ca đã duyệt: tự nhận diện ca bỏ qua phần giờ tăng ca
+            # (xem _punches_for_shift_detection). Đơn công tác cũng lưu dạng overtime → bỏ qua.
+            elif (
+                ev.event_type == _EE.EventType.OVERTIME
+                and (ev.data or {}).get("status") == "APPROVED"
+                and str((ev.data or {}).get("registration_type") or "OVERTIME").upper() == "OVERTIME"
+                and ev.check_in and ev.check_out
+            ):
+                start = ev.check_in.hour * 60 + ev.check_in.minute
+                end = ev.check_out.hour * 60 + ev.check_out.minute
+                if end > start:
+                    state._approved_overtime_windows.setdefault(ev.event_date.isoformat(), []).append((start, end))
 
         # Xử lý từng event theo thứ tự thời gian
         for event in events:
@@ -2847,10 +3217,15 @@ class EmployeeState:
                                     _AUTO_SHIFT_TYPE_TO_RULE_TYPE.get(sc.shift_type, 'SHIFT_RULE_MORNING'): (sc.start_time, sc.end_time)
                                     for sc in shift_configs
                                 }
-                                detected = _detect_best_matching_shift(
-                                    all_candidates,
+                                detect_in, detect_out = state._punches_for_shift_detection(
+                                    event.event_date.isoformat(),
                                     event_data.get('check_in'),
                                     event_data.get('check_out'),
+                                )
+                                detected = _detect_best_matching_shift(
+                                    all_candidates,
+                                    detect_in,
+                                    detect_out,
                                     current_rules_by_type=current_rules_by_type,
                                 )
                                 if detected:
@@ -2918,12 +3293,15 @@ class EmployeeState:
                         event_data['explanation_type'] = ref_data.get('explanation_type', '')
                     if not event_data.get('expected_status'):
                         event_data['expected_status'] = ref_data.get('expected_status', '')
+                    # Bản duyệt không chép buổi của đơn nửa ngày (taodon_views._create_approval_event)
+                    if not event_data.get('half_day_period'):
+                        event_data['half_day_period'] = ref_data.get('half_day_period', '')
 
-            # Nhân viên thử việc (PROBATION) không tính công từ đơn nghỉ phép
+            # Ngày còn thử việc thì không tính công từ đơn nghỉ phép — xét theo ngày nghỉ, không theo loại
+            # hợp đồng hiện tại (đã qua ngày hết thử việc là được tính).
             if (
                 event.event_type == "leave_request"
-                and employee_obj is not None
-                and getattr(employee_obj, 'contract_type', None) in PROBATION_CONTRACT_TYPES
+                and is_probation_on(employee_obj, event.event_date)
             ):
                 print(f"[replay_month] Bỏ qua leave_request cho nhân viên thử việc ngày {event.event_date}")
                 continue
@@ -2947,22 +3325,6 @@ class EmployeeState:
                     "shift_code": _sc.code,
                     "workday": online_shift_workday(_sc),
                 }))
-
-        # Lưu số ngày phép còn lại sau khi tính toán
-        if employee_obj is not None:
-            balance_to_save = round(float(state.remaining_annual_leave), 2)
-            if abs(balance_to_save) > cls._MAX_REASONABLE_ANNUAL_LEAVE_DAYS:
-                logger.warning(
-                    "[replay_month] Giá trị remaining_annual_leave bất thường cho %s: %s ngày (năm %d) — có thể do dữ liệu event không hợp lệ",
-                    employee_code, balance_to_save, year,
-                )
-            employee_obj.annual_leave_balance = balance_to_save
-            employee_obj.annual_leave_balance_year = year
-            employee_obj.save(update_fields=['annual_leave_balance', 'annual_leave_balance_year'])
-            logger.info(
-                "[replay_month] Đã lưu số ngày phép còn lại cho %s: %s ngày (năm %d)",
-                employee_code, balance_to_save, year,
-            )
 
         # Tính công thử việc / chính thức dựa trên probation_end_date
         cong_thu_viec = 0.0
@@ -3006,6 +3368,8 @@ class EmployeeState:
             "end_date": end_date.isoformat(),
             "cong_thu_viec": round(cong_thu_viec, 2),
             "cong_chinh_thuc": round(cong_chinh_thuc, 2),
+            # Số phép năm trừ trong tháng này (state.remaining_annual_leave = mốc − số này, KHÔNG phải số dư cả năm).
+            "annual_leave_used": round(annual_leave_opening - float(state.remaining_annual_leave), 2),
             "hinh_thuc_lam_viec": employee_obj.contract_type if employee_obj else None,
             "shift_configs": [
                 {

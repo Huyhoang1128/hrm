@@ -764,6 +764,18 @@ def _skipped_locked_result(employee: Employee, rec: WorkFinalization) -> dict:
     }
 
 
+def _daily_summary_for_display(daily_summary: list) -> list:
+    """Ký hiệu ngày trên Bảng công chi tiết, ngày có đơn nghỉ không phép:
+      - nghỉ không phép cả ngày (không có công) → "KP";
+      - đi làm 1 buổi, nghỉ không phép buổi còn lại (có công) → hiện số công (vd 0.5), không phải "KP".
+    Chỉ đổi ký hiệu hiển thị: kp_amount (đếm Nghỉ không phép) và công giữ nguyên. Áp khi trả về nên bản chốt
+    đã lưu day_type "KP" cũng hiện đúng mà không phải chốt lại."""
+    return [
+        {**item, "day_type": ""} if item.get("day_type") == "KP" and (item.get("work_credit") or 0) > 0 else item
+        for item in daily_summary or []
+    ]
+
+
 def _serialize_record(rec: WorkFinalization, stt: int = None) -> dict:
     """Convert a WorkFinalization instance to the API response dict."""
     giam_tru_khac = _get_disciplinary_penalty(rec.employee_id, rec.year, rec.month)
@@ -822,7 +834,7 @@ def _serialize_record(rec: WorkFinalization, stt: int = None) -> dict:
         "lock_note": rec.lock_note,
         "locked_at": rec.locked_at,
         "locked_by": rec.locked_by.full_name if rec.locked_by_id else None,
-        "daily_summary": daily_summary,
+        "daily_summary": _daily_summary_for_display(daily_summary),
     }
     if stt is not None:
         data["stt"] = stt

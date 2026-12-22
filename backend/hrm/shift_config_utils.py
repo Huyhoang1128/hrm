@@ -380,14 +380,20 @@ def shift_configs_to_rules(shift_configs: list) -> list:
     for sc in shift_configs:
         rule_type = _SHIFT_TYPE_TO_RULE_TYPE.get(sc.shift_type, 'SHIFT_RULE_MORNING')
         workday = shift_workday(sc)
+        conditions = {
+            'start_time': str(sc.start_time)[:8],
+            'end_time':   str(sc.end_time)[:8],
+            'workday':    workday,
+        }
+        # Giờ nghỉ trưa của ca liền khối — mốc cắt ca làm đôi khi nhân viên được duyệt
+        # nghỉ không phép nửa ngày (xem EmployeeState._apply_half_day_absence).
+        if getattr(sc, 'break_start_time', None) and getattr(sc, 'break_end_time', None):
+            conditions['break_start'] = str(sc.break_start_time)[:8]
+            conditions['break_end'] = str(sc.break_end_time)[:8]
         rules.append({
             'rule_name': f'ShiftConfig: {sc.name}',
             'rule_type': rule_type,
-            'conditions': {
-                'start_time': str(sc.start_time)[:8],
-                'end_time':   str(sc.end_time)[:8],
-                'workday':    workday,
-            },
+            'conditions': conditions,
             'priority': 50,
         })
     return rules
