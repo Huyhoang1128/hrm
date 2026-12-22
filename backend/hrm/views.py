@@ -8380,7 +8380,13 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
         - by_position: breakdown theo vị trí tuyển dụng (Position.title -> count)
         """
         from datetime import date
-        qs = self.filter_queryset(self.get_queryset())
+        # get_queryset() có prefetch_related (tasks, documents…) → .iterator() không chunk_size ném lỗi
+        # trên Django 5. Thống kê chỉ cần vị trí + nhân viên nên bỏ prefetch.
+        qs = (
+            self.filter_queryset(self.get_queryset())
+            .prefetch_related(None)
+            .select_related('position', 'employee')
+        )
 
         total = qs.count()
         quit_within_3 = 0
@@ -8389,7 +8395,7 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
         per_position = {}
 
         today = date.today()
-        for ob in qs.iterator():
+        for ob in qs.iterator(chunk_size=500):
             position_title = ob.position.title if ob.position else 'Khác'
             per_position[position_title] = per_position.get(position_title, 0) + 1
 
