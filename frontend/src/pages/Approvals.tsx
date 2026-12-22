@@ -20,7 +20,7 @@ import { EDIT_FIELD_LABELS, sortEditChanges, formatEditValue, countRealEditChang
 import deadlineExceptionService, { AppliedDeadlineException } from '../services/deadlineException.service';
 import { DeadlineExceptionBadge, DeadlineExceptionDetail } from '../components/approvals/DeadlineExceptionFlag';
 import { useNotePrompt } from '../components/NotePromptDialog';
-import { dateKey, formatDay, toCalendarDate } from '../utils/dateUtils';
+import { dateKey, formatDay, requestSubmittedAt, toCalendarDate } from '../utils/dateUtils';
 import { formatVND, parseMoney } from '../utils/formatUtils';
 import { useSystemRules } from '../services/systemRules.service';
 import { choiceLabel } from '../utils/hrChoices';
@@ -6139,7 +6139,9 @@ const Approvals: React.FC = () => {
                     title: string; who?: string; note?: string; changes?: any; reset?: boolean;
                   };
                   const entries: Entry[] = [
-                    { at: req.created_at || null, kind: 'created', title: 'Tạo đơn', who: req.employee_name || undefined },
+                    // Mốc NỘP đơn (submitted_at), không phải lúc gõ vào hệ thống — đơn tạo hộ
+                    // sau sự việc mà lấy created_at thì hiện "duyệt trước khi tạo".
+                    { at: requestSubmittedAt(req) || null, kind: 'created', title: 'Tạo đơn', who: req.employee_name || undefined },
                     // Bỏ hẳn bản ghi chỉnh sửa mà thực chất KHÔNG đổi gì (dữ
                     // liệu cũ sinh từ lỗi so chuỗi "18:00" vs "18:00:00" —
                     // xem countRealEditChanges), trừ khi nó có kéo theo việc

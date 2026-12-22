@@ -41,6 +41,14 @@ export function formatDate(s: string | null | undefined): string {
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const WEEKDAYS_VI = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 
+/** Mốc NỘP đơn: submitted_at (top-level, trong data hoặc event_data), thiếu thì created_at.
+ *  Đơn HCNS tạo hộ / nhập sau sự việc có created_at là lúc gõ vào hệ thống, nên timeline dựa
+ *  trên created_at hiện "duyệt trước khi tạo"; submitted_at cũng là mốc báo cáo vi phạm dùng
+ *  để chấm hạn. */
+export function requestSubmittedAt(ev: any): string {
+  return ev?.submitted_at || ev?.data?.submitted_at || ev?.event_data?.submitted_at || ev?.created_at || '';
+}
+
 /** 'YYYY-MM-DD' của một Date theo giờ của Date (đúng chuỗi gửi API cho ngày đó). */
 export function dateKey(d: Date): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;

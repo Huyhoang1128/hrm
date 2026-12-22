@@ -7,7 +7,7 @@ import {
   requestPeriod, shiftToPeriod, periodsOverlap, takenHalves, isMonthlyLeaveRequest, isUnauthorizedAbsenceRequest,
   type DayPeriod,
 } from '../utils/requestPeriod';
-import { formatDay } from '../utils/dateUtils';
+import { formatDay, requestSubmittedAt } from '../utils/dateUtils';
 import {
   attendanceService,
   AttendanceRecord,
@@ -1072,7 +1072,7 @@ const AttendanceManagement: React.FC = () => {
     });
 
     // Sắp xếp các mảng theo thời gian giảm dần
-    const sortByParam = (a: any, b: any) => new Date(b.created_at || b.event_date || 0).getTime() - new Date(a.created_at || a.event_date || 0).getTime();
+    const sortByParam = (a: any, b: any) => new Date(requestSubmittedAt(b) || b.event_date || 0).getTime() - new Date(requestSubmittedAt(a) || a.event_date || 0).getTime();
 
     explanations.sort(sortByParam);
     groupedRegistrations.sort(sortByParam);
@@ -2991,7 +2991,9 @@ const AttendanceManagement: React.FC = () => {
                               // dòng tạo đơn, nhưng KHÔNG được hiển thị mốc bịa
                               // (đó chính là lỗi "duyệt 1 giây sau khi tạo").
                               _sortAt: ev.data.direct_manager_approved_at ||
-                                new Date(new Date(ev.created_at).getTime() + 1000).toISOString(),
+                                (requestSubmittedAt(ev)
+                                  ? new Date(new Date(requestSubmittedAt(ev)).getTime() + 1000).toISOString()
+                                  : null),
                               data: {
                                 approval_level: 'DIRECT_MANAGER',
                                 approved_by_name:
@@ -3014,7 +3016,9 @@ const AttendanceManagement: React.FC = () => {
                               // Giờ duyệt THẬT — xem chú thích ở bước QLTT trên.
                               created_at: ev.data.hr_approved_at || null,
                               _sortAt: ev.data.hr_approved_at ||
-                                new Date(new Date(ev.created_at).getTime() + 2000).toISOString(),
+                                (requestSubmittedAt(ev)
+                                  ? new Date(new Date(requestSubmittedAt(ev)).getTime() + 2000).toISOString()
+                                  : null),
                               data: {
                                 approval_level: 'HR',
                                 approved_by_name: ev.data.hr_approved_by_name,
@@ -3030,8 +3034,8 @@ const AttendanceManagement: React.FC = () => {
 
                     const sortedEvents = [...allEvents].sort(
                       (a, b) =>
-                        new Date(a._sortAt || a.created_at).getTime() -
-                        new Date(b._sortAt || b.created_at).getTime()
+                        new Date(a._sortAt || requestSubmittedAt(a)).getTime() -
+                        new Date(b._sortAt || requestSubmittedAt(b)).getTime()
                     );
 
                     const hasAnyPunch = attendanceDetails.some(
@@ -3201,8 +3205,8 @@ const AttendanceManagement: React.FC = () => {
                                       </span>
                                     )}
                                     <time className="text-xs text-gray-500 ml-auto">
-                                      {ev.created_at
-                                        ? new Date(ev.created_at).toLocaleString('vi-VN')
+                                      {requestSubmittedAt(ev)
+                                        ? new Date(requestSubmittedAt(ev)).toLocaleString('vi-VN')
                                         : '—'}
                                     </time>
                                   </div>

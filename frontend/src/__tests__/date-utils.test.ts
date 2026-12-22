@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dateKey, formatDay, toCalendarDate } from '../utils/dateUtils';
+import { dateKey, formatDay, requestSubmittedAt, toCalendarDate } from '../utils/dateUtils';
 
 describe('formatDay — hiển thị ngày lịch đúng ngày đã bấm', () => {
   // Ô lịch chấm công dựng ngày bằng new Date('YYYY-MM-DD' + 'T00:00:00') = 0h giờ máy.
@@ -41,5 +41,15 @@ describe('formatDay — hiển thị ngày lịch đúng ngày đã bấm', () =
     expect(formatDay('không phải ngày', { fallback: '-' })).toBe('không phải ngày');
     expect(formatDay(new Date('x'), { fallback: '-' })).toBe('-');
     expect(toCalendarDate('x')).toBeNull();
+  });
+});
+
+describe('requestSubmittedAt — mốc nộp đơn cho timeline', () => {
+  it('ưu tiên submitted_at (top-level → data → event_data), thiếu thì created_at', () => {
+    expect(requestSubmittedAt({ submitted_at: 'A', data: { submitted_at: 'B' }, created_at: 'C' })).toBe('A');
+    expect(requestSubmittedAt({ data: { submitted_at: 'B' }, created_at: 'C' })).toBe('B');
+    expect(requestSubmittedAt({ event_data: { submitted_at: 'E' }, created_at: 'C' })).toBe('E');
+    expect(requestSubmittedAt({ created_at: 'C' })).toBe('C');
+    expect(requestSubmittedAt(null)).toBe('');
   });
 });
