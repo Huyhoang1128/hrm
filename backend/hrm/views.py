@@ -1353,7 +1353,8 @@ class EmployeeViewSet(viewsets.ModelViewSet):
     def change_manager(self, request):
         """
         Đổi quản lý trực tiếp hàng loạt — dùng khi 1 quản lý offboard, cần chuyển
-        thủ công toàn bộ nhân viên đang report cho họ sang quản lý mới.
+        thủ công toàn bộ nhân viên ĐANG LÀM VIỆC đang report cho họ sang quản lý mới.
+        Người đã nghỉ / tạm nghỉ / tạm dừng giữ nguyên quản lý cũ (lịch sử).
 
         POST /api-hrm/employees/change_manager/
         Body: {"old_manager_id": <id>, "new_manager_id": <id>}
@@ -1391,21 +1392,35 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         # Loại trừ new_manager khỏi tập bị đổi — nếu new_manager đang report cho
         # old_manager, update hàng loạt theo filter(manager=old_manager) sẽ vô tình
         # gán new_manager làm quản lý của chính họ (tự tham chiếu).
-        affected_qs = Employee.objects.filter(manager_id=old_manager_id).exclude(pk=new_manager_id)
-        affected_employees = list(
-            affected_qs.order_by('employee_id').values('id', 'employee_id', 'full_name')
+        # Chỉ chuyển người đang làm việc (gồm thử việc) — cùng định nghĩa ô "Đang làm việc"
+        # (_working_employee_q). Loại thêm người "Đã nghỉ" / đã vô hiệu hoá chưa có ngày nghỉ việc.
+        subordinates_qs = Employee.objects.filter(manager_id=old_manager_id).exclude(pk=new_manager_id)
+        working_q = (
+            _working_employee_q(timezone.localdate())
+            & ~Q(employment_status='INACTIVE')
+            & Q(is_active=True)
         )
-        count = affected_qs.update(manager=new_manager)
+        affected_employees = list(
+            subordinates_qs.filter(working_q).order_by('employee_id').values('id', 'employee_id', 'full_name')
+        )
+        kept_count = subordinates_qs.count() - len(affected_employees)
+        count = Employee.objects.filter(pk__in=[e['id'] for e in affected_employees]).update(manager=new_manager)
 
         logger.info(
             f"{request.user.username} đổi quản lý trực tiếp: "
-            f"{count} nhân viên từ {old_manager.employee_id} sang {new_manager.employee_id}"
+            f"{count} nhân viên từ {old_manager.employee_id} sang {new_manager.employee_id} "
+            f"(giữ nguyên {kept_count} người không còn làm việc)"
         )
 
+        message = (f'Đã chuyển {count} nhân viên đang làm việc từ quản lý "{old_manager.full_name}" '
+                   f'sang "{new_manager.full_name}"')
+        if kept_count:
+            message += f' (giữ nguyên {kept_count} người đã nghỉ / tạm nghỉ)'
         return Response({
             'success': True,
-            'message': f'Đã chuyển {count} nhân viên từ quản lý "{old_manager.full_name}" sang "{new_manager.full_name}"',
+            'message': message,
             'count': count,
+            'kept_count': kept_count,
             'employees': affected_employees,
         })
 
