@@ -14,7 +14,7 @@ import logging
 from collections import defaultdict
 
 from django.db import transaction
-from django.db.models import Q, Count
+from django.db.models import Q, Count, F
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -171,13 +171,17 @@ def _compute_ranking_for_month(year: int, month: int) -> list[dict]:
         ExplanationType.MACHINE_ERROR,
     ]
 
-    # Lấy tất cả attendance events trong tháng có check_in
+    # Lấy tất cả attendance events trong tháng có check_in hoặc check_out — ngày
+    # chỉ có giờ ra (quên check-in) vẫn là ngày làm việc, xem vòng lặp bên dưới.
     events = EmployeeEvent.objects.filter(
         event_type=EmployeeEvent.EventType.ATTENDANCE,
         event_date__year=year,
         event_date__month=month,
-        check_in__isnull=False,
-    ).select_related("employee", "employee__department").order_by("employee_id", "event_date", "check_in")
+    ).filter(
+        Q(check_in__isnull=False) | Q(check_out__isnull=False)
+    ).select_related("employee", "employee__department").order_by(
+        "employee_id", "event_date", F("check_in").asc(nulls_last=True)
+    )
 
     # Gom theo nhân viên, deduplicate theo ngày (chỉ lấy check_in sớm nhất mỗi ngày)
     # daily_events: {emp_id → {event_date → event_with_earliest_check_in}}
@@ -187,7 +191,8 @@ def _compute_ranking_for_month(year: int, month: int) -> list[dict]:
         emp_id = event.employee_id
         if emp_id not in daily_events:
             daily_events[emp_id] = {}
-        # Do queryset đã order_by check_in tăng dần, event đầu tiên trong ngày là sớm nhất
+        # Do queryset đã order_by check_in tăng dần (NULL xếp cuối), event đầu tiên
+        # trong ngày là sớm nhất; nếu nó không có check_in thì cả ngày không có check_in.
         if event.event_date not in daily_events[emp_id]:
             daily_events[emp_id][event.event_date] = event
 
@@ -257,6 +262,11 @@ def _compute_ranking_for_month(year: int, month: int) -> list[dict]:
                 employee_stats["on_time_days"] += 1
                 continue
 
+            if event.check_in is None:
+                # Quên check-in (chỉ có giờ ra), chưa có giải trình được duyệt →
+                # vẫn tính vào mẫu số nhưng không phải ngày đi sớm / đúng giờ.
+                continue
+
             shift_start = _get_shift_start_minutes(emp, event_date)
             if shift_start is None:
                 # Không có ca → chỉ đếm ngày công, không xếp hạng đến sớm/đúng giờ
@@ -276,8 +286,8 @@ def _compute_ranking_for_month(year: int, month: int) -> list[dict]:
             elif diff == 0:
                 employee_stats["on_time_days"] += 1
 
-    # Những ngày có đơn giải trình đã duyệt nhưng không hề có event check-in
-    # nào trong tháng (chưa được đếm ở trên) → vẫn được tính là 1 ngày công
+    # Những ngày có đơn giải trình đã duyệt nhưng không hề có event chấm công
+    # nào trong ngày (chưa được đếm ở trên) → vẫn được tính là 1 ngày công
     # thực tế, đúng giờ.
     if explained_dates:
         explained_employee_ids = list(explained_dates.keys())
