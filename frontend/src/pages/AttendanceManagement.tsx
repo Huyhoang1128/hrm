@@ -389,6 +389,9 @@ const AttendanceManagement: React.FC = () => {
     return diffMinutes / 60;
   };
 
+  // Số giờ hiện tối đa 2 chữ số thập phân, bỏ số 0 thừa (3h57p = 3.95, không làm tròn thành
+  // 4.0 — backend lưu đúng 2 chữ số).
+  const formatHours = (hours: number) => String(Number(hours.toFixed(2)));
   const overtimeDuration = calculateOvertimeDuration();
   const extraHoursDuration = calculateExtraHoursDuration();
   const nightShiftDuration = calculateNightShiftDuration();
@@ -4345,7 +4348,7 @@ const AttendanceManagement: React.FC = () => {
                                       : 'text-violet-700'
                                       }`}
                                   >
-                                    {overtimeDuration.toFixed(1)} giờ
+                                    {formatHours(overtimeDuration)} giờ
                                   </span>
                                 </div>
 
@@ -4534,7 +4537,7 @@ const AttendanceManagement: React.FC = () => {
                                       : 'text-violet-700'
                                       }`}
                                   >
-                                    {extraHoursDuration.toFixed(1)} giờ
+                                    {formatHours(extraHoursDuration)} giờ
                                   </span>
                                 </div>
 
@@ -4727,7 +4730,7 @@ const AttendanceManagement: React.FC = () => {
                             <div className={`flex items-center justify-between bg-white rounded-xl border px-4 py-3 ${nightShiftDuration <= 0 || nightShiftDuration < 2 ? 'border-red-300' : 'border-gray-200'}`}>
                               <span className="text-sm text-gray-600">Tổng thời gian trực:</span>
                               <span className={`text-lg font-bold ${nightShiftDuration <= 0 || nightShiftDuration < 2 ? 'text-red-600' : 'text-violet-700'}`}>
-                                {nightShiftDuration.toFixed(1)} giờ
+                                {formatHours(nightShiftDuration)} giờ
                               </span>
                             </div>
                           )}
@@ -4860,7 +4863,7 @@ const AttendanceManagement: React.FC = () => {
                                       : 'text-violet-700'
                                       }`}
                                   >
-                                    {liveDuration.toFixed(1)} giờ
+                                    {formatHours(liveDuration)} giờ
                                   </span>
                                 </div>
                               </div>
