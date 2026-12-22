@@ -4607,9 +4607,15 @@ const Approvals: React.FC = () => {
                                                 return iEmpId === empId;
                                               });
 
+                                              // Số đã dùng đọc đúng trường backend theo loại: đơn nghỉ phép cũng là event
+                                              // giải trình nên quota_used của nó là số lần GIẢI TRÌNH, không phải số ngày
+                                              // phép. leave_used có trên mọi đơn giải trình/nghỉ phép; online_work_used
+                                              // trên đơn online (đếm theo ngày, gồm cả đơn không nằm trên màn hình).
+                                              const usedField = type === 'LEAVE' ? 'leave_used' : type === 'ONLINE_WORK' ? 'online_work_used' : 'quota_used';
+                                              const carriers = type === 'LEAVE' ? [...allOfThisType, ...empItems] : allOfThisType;
+                                              const itemWithQuota = carriers.find((i: any) => i[usedField] !== undefined && i[usedField] !== null);
+                                              if (itemWithQuota) return Number(itemWithQuota[usedField]);
                                               if (allOfThisType.length === 0) return null;
-                                              const itemWithQuota = allOfThisType.find(i => i.quota_used !== undefined);
-                                              if (itemWithQuota && itemWithQuota.quota_used !== undefined) return itemWithQuota.quota_used;
                                               return allOfThisType.filter(i => (i.status === 'APPROVED' || i.hr_approved === true)).length;
                                             };
 
