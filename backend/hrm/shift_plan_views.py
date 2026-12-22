@@ -573,7 +573,8 @@ def _parse_upload_date(text):
 @transaction.atomic
 def _import_rows(rows, actor):
     """Ghi các dòng hợp lệ thành kế hoạch ĐÃ DUYỆT (nguồn: Excel). Dòng lỗi báo riêng, không
-    chặn các dòng khác; trùng (NV, ngày) thì dòng sau thắng và có cảnh báo."""
+    chặn các dòng khác; trùng (NV, ngày) thì dòng sau thắng và có cảnh báo (trừ 1 dòng ca
+    chấm công + 1 dòng ca online: gộp lại)."""
     employees = {e.employee_id: e for e in Employee.objects.filter(employee_id__in={r[1] for r in rows})}
     shifts = {s.code: s for s in ShiftConfig.objects.filter(is_active=True)}
     failed, warnings, cells, scope_checked = [], [], {}, {}
@@ -608,9 +609,19 @@ def _import_rows(rows, actor):
         except PlanError as exc:
             failed.append({'row': line, 'error': str(exc)})
             continue
-        if (employee.id, day) in cells:
-            warnings.append({'row': line, 'warning': f'{code} ngày {day:%d/%m/%Y} xuất hiện nhiều lần — lấy dòng này.'})
-        cells[(employee.id, day)] = (employee, picked[0], picked[1], extras[0] if extras else None)
+        extra = extras[0] if extras else None
+        prev = cells.get((employee.id, day))
+        if prev is not None:
+            _, prev_1, prev_2, prev_extra = prev
+            # 1 dòng chỉ có ca chấm công + 1 dòng chỉ có ca online cùng ngày -> gộp,
+            # không để dòng sau ghi đè mất ca kia. Các trường hợp khác: dòng sau thắng.
+            if not mains and extra and (prev_1 or prev_2) and prev_extra is None:
+                picked = [prev_1, prev_2]
+            elif mains and extra is None and prev_extra and not (prev_1 or prev_2):
+                extra = prev_extra
+            else:
+                warnings.append({'row': line, 'warning': f'{code} ngày {day:%d/%m/%Y} xuất hiện nhiều lần — lấy dòng này.'})
+        cells[(employee.id, day)] = (employee, picked[0], picked[1], extra)
 
     by_week = defaultdict(list)
     for (employee_id, day), (employee, shift, shift_2, extra) in cells.items():

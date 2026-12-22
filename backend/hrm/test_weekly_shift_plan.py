@@ -151,3 +151,36 @@ class WeeklyShiftPlanTests(APITestCase):
         self._as(self.emp)
         self.assertEqual(self.client.post(f'{URL}upload/', {'file': SimpleUploadedFile('ca.csv', b'x')},
                                           format='multipart').status_code, 403)
+
+    def test_upload_gop_dong_ca_chinh_va_dong_ca_online_cung_ngay(self):
+        # Đi làm ca sáng, tối trực online: ghi 2 dòng cùng ngày thì gộp, không ghi đè mất ca chính.
+        from hrm.shift_plan_models import WeeklyShiftPlanDay
+        online = ShiftConfig.objects.create(name='WP_ONL', code='WP_ONL', start_time=dt.time(19, 0),
+                                            end_time=dt.time(21, 0), effective_from=dt.date(2025, 1, 1),
+                                            no_attendance_required=True)
+        self._as(self.hr)
+        day1, day2, day3 = (
+            (self.week + dt.timedelta(days=i)).strftime('%d/%m/%Y') for i in range(3)
+        )
+        csv = ('Mã NV,Ngày,Mã ca\n'
+               f'NV00443,{day1},WP_SANG\n'
+               f'NV00443,{day1},WP_ONL\n'
+               f'NV00443,{day2},WP_ONL\n'
+               f'NV00443,{day2},WP_SANG + WP_CHIEU\n'
+               f'NV00443,{day3},WP_SANG\n'
+               f'NV00443,{day3},WP_CHIEU\n')
+        res = self.client.post(f'{URL}upload/', {'file': SimpleUploadedFile('ca.csv', csv.encode('utf-8'))},
+                               format='multipart')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['failed'], [])
+        # Chỉ 2 dòng ca chấm công trùng ngày mới cảnh báo + lấy dòng sau.
+        self.assertEqual(len(res.data['warnings']), 1)
+        days = {
+            (d.date - self.week).days: (d.shift_id, d.shift_2_id, d.extra_shift_id)
+            for d in WeeklyShiftPlanDay.objects.filter(plan__employee=self.emp)
+        }
+        self.assertEqual(days, {
+            0: (self.morning.id, None, online.id),
+            1: (self.morning.id, self.afternoon.id, online.id),
+            2: (self.afternoon.id, None, None),
+        })
