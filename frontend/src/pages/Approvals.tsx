@@ -20,6 +20,8 @@ import { EDIT_FIELD_LABELS, sortEditChanges, formatEditValue, countRealEditChang
 import deadlineExceptionService, { AppliedDeadlineException } from '../services/deadlineException.service';
 import { DeadlineExceptionBadge, DeadlineExceptionDetail } from '../components/approvals/DeadlineExceptionFlag';
 import { useNotePrompt } from '../components/NotePromptDialog';
+import { dateKey, formatDay, requestSubmittedAt, toCalendarDate } from '../utils/dateUtils';
+import { formatVND, parseMoney } from '../utils/formatUtils';
 import { useSystemRules } from '../services/systemRules.service';
 import { choiceLabel } from '../utils/hrChoices';
 
@@ -727,6 +729,12 @@ const Approvals: React.FC = () => {
 
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(new Date());
   const [showRefreshToast, setShowRefreshToast] = useState(false);
+  // Toast xác nhận sau khi server đã duyệt/từ chối xong — ghi rõ đơn của ai.
+  const [actionToast, setActionToast] = useState<{ text: string; kind: 'success' | 'warning' } | null>(null);
+  const actionToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (actionToastTimerRef.current) clearTimeout(actionToastTimerRef.current);
+  }, []);
 
   // Skeleton component for better UX
   const SkeletonItem = () => (
@@ -936,7 +944,10 @@ const Approvals: React.FC = () => {
       const pendingWfItems = Array.from(uniqueMap.values())
         .filter(item => {
           if (item.status === 'PENDING') return true;
-          if (item.status === 'APPROVED') return activeAdmin || activeHR;
+          // Tháng liền trước chỉ được gộp vào để không sót phòng CÒN CHỜ duyệt —
+          // phòng đã duyệt của tháng đó không hiện lại.
+          const isPrimaryMonth = Number(item.month) === m0 && Number(item.year) === y0;
+          if (item.status === 'APPROVED') return isPrimaryMonth && (activeAdmin || activeHR);
           return false;
         })
         .map(item => ({
@@ -1003,11 +1014,14 @@ const Approvals: React.FC = () => {
 
       const tasks = [];
 
+      // Bảng công tháng là khu vực riêng (activeSection), không thuộc tab trạng
+      // thái nào — chỉ tải ở tab Chờ duyệt thì sang "Đã duyệt"/"Từ chối" rồi mở
+      // khối này sẽ rỗng.
+      tasks.push(fetchWorkFinalizationData(emp, currentIsAdmin, currentIsHR));
+
       // Only fetch the active tab to optimize performance
       if (activeTab === 'pending') {
         tasks.push(fetchPendingRequests(signal));
-        // Work Finalization data is typically only shown/relevant in the Pending tab
-        tasks.push(fetchWorkFinalizationData(emp, currentIsAdmin, currentIsHR));
       } else if (activeTab === 'approved') {
         tasks.push(fetchApprovedRequests(signal));
         // QLTT: tab "Đã duyệt" của họ KHÔNG chỉ gồm đơn status=APPROVED — nó
@@ -1199,6 +1213,20 @@ const Approvals: React.FC = () => {
         }`}
       >
         {isPaid ? 'Có lương' : 'Không lương'}
+      </span>
+    );
+  };
+
+  /** Đơn ca 2 quá hạn duyệt mà chưa được mở khoá — báo ngay trong hàng chờ
+   *  thay vì chỉ lặng lẽ ẩn nút duyệt. */
+  const renderCa2OverdueBadge = (item: any) => {
+    if (!item?._isCa2 || item.status !== 'PENDING' || !item.is_past_deadline || item.da_mo_khoa) return null;
+    return (
+      <span
+        title="Đơn ca 2 quá hạn duyệt (phải duyệt trước 0h ngày áp dụng). Cần HCNS cấp mở khoá đặc biệt loại CA2 thì mới duyệt được."
+        className="inline-flex items-center rounded-md bg-red-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-red-700 shrink-0"
+      >
+        Quá hạn duyệt
       </span>
     );
   };
@@ -1395,6 +1423,11 @@ const Approvals: React.FC = () => {
   const canDeleteRequest = (req: any): boolean => {
     if (!currentEmployee || !req) return false;
 
+    // Đơn của CHÍNH người đang xem (nhóm "Đơn của Tôi"): backend báo tự huỷ được
+    // (can_self_cancel — đã xét hạn duyệt, đã qua QLTT chưa, mở khoá đặc biệt) thì
+    // hiện nút Huỷ. Endpoint huỷ vẫn là chỗ chặn thật.
+    if (getItemEmployeeId(req) === currentEmployee.id && req.can_self_cancel === true) return true;
+
     // ── Đơn nghỉ phép / nghỉ không phép: QUẢN LÝ KHÔNG CÒN QUYỀN XOÁ ──────
     // HCNS siết từ 10/2026 cùng cơ chế phạt 500k: quản lý duyệt muộn chỉ cần
     // xoá đơn là biến lỗi "Duyệt đơn quá hạn" của mình thành "Nghỉ không tạo
@@ -1496,9 +1529,13 @@ const Approvals: React.FC = () => {
 
     // Ca 2: danh sách trả về từ pending-ca2-approvals ĐÃ được backend giới hạn
     // đúng người có quyền duyệt (QLTT của chính nhân viên đó, hoặc Admin/HR),
-    // và API duyệt cũng kiểm tra lại lần nữa — nên ở đây chỉ cần xét còn chờ
-    // duyệt và chưa quá hạn (Ca 2 phải duyệt trước 0h ngày áp dụng).
-    if (request._isCa2) return request.status === 'PENDING' && !request.is_past_deadline;
+    // và API duyệt cũng kiểm tra lại lần nữa. Có cờ co_the_duyet thì tin backend
+    // (quá hạn nhưng HCNS đã mở khoá CA2 vẫn duyệt được); không có thì xét còn
+    // chờ duyệt và chưa quá hạn (Ca 2 phải duyệt trước 0h ngày áp dụng).
+    if (request._isCa2) {
+      if (typeof request.co_the_duyet === 'boolean') return request.co_the_duyet;
+      return request.status === 'PENDING' && !request.is_past_deadline;
+    }
 
     const isOnlineWork = request._itemType === 'ONLINE_WORK';
     const isRegistration = request._itemType === 'REGISTRATION' || request._itemType === 'OVERTIME';
@@ -1662,18 +1699,61 @@ const Approvals: React.FC = () => {
   const getRequestIds = (item: any): number[] =>
     Array.isArray(item?._groupedIds) && item._groupedIds.length > 0 ? item._groupedIds : [item?.id];
 
-  const sortRequestsByCreatedAtDesc = (items: any[]) =>
-    [...(items || [])].sort((a, b) => {
-      const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
-      const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
-      return bTime - aTime;
+  /** Thứ tự DUY NHẤT của danh sách duyệt đơn: FCFS (đơn gửi trước lên trước),
+   *  trùng/thiếu created_at thì theo id. Mọi chỗ sắp xếp (hiển thị, dựng lại
+   *  state sau khi duyệt, modal duyệt hàng loạt) phải dùng chung hàm này — hai
+   *  bộ so sánh ngược chiều nhau làm danh sách nhảy thứ tự sau mỗi lần duyệt. */
+  const soSanhFcfs = (a: any, b: any) => {
+    const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
+    const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
+    if (aTime !== bTime) return aTime - bTime;
+    return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+  };
+
+  const sortRequestsFcfs = (items: any[]) => [...(items || [])].sort(soSanhFcfs);
+
+  /** Giữ nguyên thứ tự Vị trí / Nhân viên trong mỗi phòng giữa các lần render.
+   *  Cây phòng → vị trí → nhân viên dựng theo đơn cũ nhất của từng người; duyệt
+   *  một đơn của A có thể đẩy A xuống dưới B, thẻ dưới con trỏ thành của B và
+   *  bấm tiếp là duyệt nhầm. Nên nhớ thứ hạng lần đầu thấy mỗi nhóm (theo
+   *  FCFS) và dùng lại cho các lần dựng sau; nhóm mới xếp cuối. Thứ hạng chỉ
+   *  reset khi tải lại trang. */
+  const thuTuNhomRef = useRef<Map<string, number>>(new Map());
+  const giuThuTuNhomOnDinh = <T,>(
+    groups: Record<string, Record<string, Record<string, T>>>,
+    scope: string,
+  ) => {
+    const rankMap = thuTuNhomRef.current;
+    const rank = (key: string) => {
+      if (!rankMap.has(key)) rankMap.set(key, rankMap.size);
+      return rankMap.get(key)!;
+    };
+    const result: Record<string, Record<string, Record<string, T>>> = {};
+    Object.entries(groups).forEach(([dept, posGroups]) => {
+      const posKeys = Object.keys(posGroups);
+      posKeys.forEach((pos) => rank(`${scope}|${dept}|${pos}`));
+      const sortedPos: Record<string, Record<string, T>> = {};
+      posKeys
+        .sort((a, b) => rank(`${scope}|${dept}|${a}`) - rank(`${scope}|${dept}|${b}`))
+        .forEach((pos) => {
+          const empKeys = Object.keys(posGroups[pos]);
+          empKeys.forEach((emp) => rank(`${scope}|${dept}|${pos}|${emp}`));
+          const sortedEmp: Record<string, T> = {};
+          empKeys
+            .sort((a, b) => rank(`${scope}|${dept}|${pos}|${a}`) - rank(`${scope}|${dept}|${pos}|${b}`))
+            .forEach((emp) => { sortedEmp[emp] = posGroups[pos][emp]; });
+          sortedPos[pos] = sortedEmp;
+        });
+      result[dept] = sortedPos;
     });
+    return result;
+  };
 
   const replaceEmployeeItemsInList = (existing: any[], employeeId: number, incoming: any[]) => {
     const otherEmployees = (existing || []).filter(
       (entry) => getItemEmployeeId(entry) !== employeeId
     );
-    return sortRequestsByCreatedAtDesc([...otherEmployees, ...(incoming || [])]);
+    return sortRequestsFcfs([...otherEmployees, ...(incoming || [])]);
   };
 
   const refreshAffectedEmployeeRequests = async (item: any) => {
@@ -1683,10 +1763,10 @@ const Approvals: React.FC = () => {
       return;
     }
 
+    // Cùng tham số tháng với lần tải đầu: khi đang chọn "Tất cả" mà gửi
+    // month=0 thì backend trả rỗng và mọi đơn của nhân viên này biến mất.
     const scopedParams = {
-      day: 0,
-      month: filterMonth,
-      year: filterYear,
+      ...monthParams(),
       employee_id: employeeId,
     };
 
@@ -1924,6 +2004,34 @@ const Approvals: React.FC = () => {
   };
 
   // --- Confirm Actions (API Calls) ---
+  /** Báo ngay sau khi server xác nhận duyệt/từ chối: đơn gì, ngày nào, của ai.
+   *  Có ngày bị backend bỏ qua (duyệt/từ chối cả nhóm) thì báo kèm lý do. */
+  const showActionToast = (
+    item: any,
+    isApprove: boolean,
+    skippedDays: { event_date?: string; reason?: string }[] = [],
+  ) => {
+    const who = item?.employee_name || 'nhân viên';
+    let typeLabel = '';
+    try { typeLabel = getRequestTypeLabel(item) || ''; } catch { typeLabel = ''; }
+    const dateKeyStr = getRequestDateKey(item);
+    const dateLabel = dateKeyStr ? ` ngày ${formatDay(dateKeyStr)}` : '';
+    const verb = isApprove ? 'Đã duyệt' : 'Đã từ chối';
+    let text = `${verb} đơn${typeLabel ? ` ${typeLabel}` : ''}${dateLabel} của ${who}`;
+    let kind: 'success' | 'warning' = 'success';
+    if (skippedDays.length > 0) {
+      kind = 'warning';
+      const days = skippedDays
+        .map((s) => formatDay(s.event_date, { fallback: '?' }))
+        .join(', ');
+      const reason = skippedDays.find((s) => s.reason)?.reason;
+      text += `. Chưa ${isApprove ? 'duyệt' : 'từ chối'} được ngày ${days}${reason ? `: ${reason}` : ''}`;
+    }
+    if (actionToastTimerRef.current) clearTimeout(actionToastTimerRef.current);
+    setActionToast({ text, kind });
+    actionToastTimerRef.current = setTimeout(() => setActionToast(null), kind === 'warning' ? 9000 : 4000);
+  };
+
   const confirmAction = async () => {
     if (!targetItem) return;
 
@@ -1957,6 +2065,10 @@ const Approvals: React.FC = () => {
           ? targetItem.request_code
           : null;
 
+      // Ngày backend bỏ qua khi duyệt/từ chối cả nhóm (quá hạn, đã chốt công...)
+      // — approve_group/reject_group vẫn trả 200 nếu xử lý được ít nhất 1 ngày.
+      let skippedDays: { event_date?: string; reason?: string }[] = [];
+
       if (isApprove) {
         if (targetItem._isCa2) {
           // Ca 2 nằm ở bảng ShiftRegistrationDay, KHÔNG phải EmployeeEvent nên
@@ -1965,8 +2077,10 @@ const Approvals: React.FC = () => {
         } else if (isWorkFinalization) {
           await workFinalizationApprovalService.approve(targetItem.id, { note });
         } else if (isRegistration || targetItem._itemType === 'OVERTIME') {
-          if (groupCode) await approvalService.approveRegistrationRequestGroup(groupCode, note);
-          else await Promise.all(registrationIds.map(id => approvalService.approveRegistrationRequest(id, note)));
+          if (groupCode) {
+            const res = await approvalService.approveRegistrationRequestGroup(groupCode, note);
+            skippedDays = Array.isArray(res?.skipped) ? res.skipped : [];
+          } else await Promise.all(registrationIds.map(id => approvalService.approveRegistrationRequest(id, note)));
         } else if (isOnlineWork) {
           await approvalService.approveOnlineWorkRequest(targetItem.id, note);
         } else if (targetItem._itemType === 'LEAVE') {
@@ -1980,8 +2094,10 @@ const Approvals: React.FC = () => {
         } else if (isWorkFinalization) {
           await workFinalizationApprovalService.reject(targetItem.id, { note });
         } else if (isRegistration || targetItem._itemType === 'OVERTIME') {
-          if (groupCode) await approvalService.rejectRegistrationRequestGroup(groupCode, note);
-          else await Promise.all(registrationIds.map(id => approvalService.rejectRegistrationRequest(id, note)));
+          if (groupCode) {
+            const res = await approvalService.rejectRegistrationRequestGroup(groupCode, note);
+            skippedDays = Array.isArray(res?.skipped) ? res.skipped : [];
+          } else await Promise.all(registrationIds.map(id => approvalService.rejectRegistrationRequest(id, note)));
         } else if (isOnlineWork) {
           await approvalService.rejectOnlineWorkRequest(targetItem.id, note);
         } else if (targetItem._itemType === 'LEAVE') {
@@ -1995,6 +2111,7 @@ const Approvals: React.FC = () => {
       const decidedItem = targetItem;
       setTargetItem(null);
       setApprovalNote('');
+      showActionToast(decidedItem, isApprove, skippedDays);
       if (decidedItem._isCa2) {
         // Ca 2 nằm ở nguồn dữ liệu khác nên refreshAffectedEmployeeRequests
         // (chỉ tải lại EmployeeEvent) không cập nhật được — phải tải lại riêng.
@@ -2383,13 +2500,8 @@ const Approvals: React.FC = () => {
     approvalItems = [...approvalItems, ...freeItems];
 
     // Sort cả 2 danh sách theo FCFS (đơn gửi sớm nhất lên đầu)
-    const fcfsSort = (a: any, b: any) => {
-      const tsA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const tsB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      return tsA - tsB;
-    };
-    approvalItems.sort(fcfsSort);
-    rejectionItems.sort(fcfsSort);
+    approvalItems.sort(soSanhFcfs);
+    rejectionItems.sort(soSanhFcfs);
 
     // Mở Modal xác nhận chi tiết
     setBulkConfirmModal({
@@ -2693,9 +2805,8 @@ const Approvals: React.FC = () => {
     });
   };
 
-  /** "HH:MM · dd/MM" — dùng cho thẻ đơn trên mobile. formatDate() dùng
-   *  toLocaleDateString('vi-VN') nên ra "23/9/2026" (tháng KHÔNG pad 0), cắt
-   *  chuỗi sẽ hỏng, phải tự dựng. */
+  /** "HH:MM · dd/MM" — dùng cho thẻ đơn trên mobile (formatDate() ra đủ
+   *  dd/mm/yyyy, không có giờ). */
   const formatShortDateTime = (dateString: string) => {
     if (!dateString) return '';
     const dt = new Date(dateString);
@@ -2704,11 +2815,9 @@ const Approvals: React.FC = () => {
     return `${p(dt.getHours())}:${p(dt.getMinutes())} · ${p(dt.getDate())}/${p(dt.getMonth() + 1)}`;
   };
 
-  const formatDate = (dateString: string) => {
-    if (!dateString) return 'N/A';
-    const date = new Date(dateString);
-    return date.toLocaleDateString('vi-VN');
-  };
+  // Ngày của đơn: 'YYYY-MM-DD' giữ nguyên phần ngày (không qua
+  // toLocaleDateString / 0h UTC — lệch 1 ngày trên một số máy).
+  const formatDate = (dateString: string) => formatDay(dateString, { fallback: 'N/A' });
 
   const formatDateTime = (dateString: string) => {
     if (!dateString) return 'N/A';
@@ -2887,12 +2996,7 @@ const Approvals: React.FC = () => {
     );
   };
 
-  const formatWfDate = (value: any) => {
-    if (!value) return '-';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return String(value);
-    return date.toLocaleDateString('vi-VN');
-  };
+  const formatWfDate = (value: any) => (value ? formatDay(String(value), { fallback: '-' }) : '-');
 
   const formatWfPercent = (value: any) => {
     if (value === undefined || value === null || value === '') return '-';
@@ -2908,11 +3012,13 @@ const Approvals: React.FC = () => {
     return str;
   };
 
+  // Tiền ở bảng công tháng: làm tròn tới đồng CHỈ khi hiện (khấu trừ BHXH = mức đóng × tỉ lệ có
+  // thể lẻ, VD 577.500,25); chuỗi "12,000,000" / "6000000.00" đọc thành số trước.
   const formatWfAllowance = (value: any) => {
     if (value === undefined || value === null || value === '') return '-';
-    const num = Number(value);
-    if (Number.isNaN(num)) return String(value);
-    return `${num.toLocaleString('vi-VN')} VNĐ`;
+    const num = parseMoney(value);
+    if (num === null) return String(value);
+    return formatVND(Math.round(num));
   };
 
   const getDoctorTeamDisplay = (data: any) => {
@@ -2940,16 +3046,8 @@ const Approvals: React.FC = () => {
   );
 
   const getRequestDateKey = (item: any) => {
-    const rawDate = getRequestDisplayDate(item);
-    if (!rawDate) return '';
-
-    const date = new Date(rawDate);
-    if (Number.isNaN(date.getTime())) return '';
-
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    const date = toCalendarDate(getRequestDisplayDate(item));
+    return date ? dateKey(date) : '';
   };
 
   const formatDateFilterLabel = (dateKey: string) => {
@@ -3396,11 +3494,7 @@ const Approvals: React.FC = () => {
     const all = buildFilteredCombinedList(explanations, registrations, leaveRequests, overtimeRequests, onlineWorks, ca2ItemsForTab);
 
     // 4. Sort by created_at ascending (FCFS: đơn gửi trước hiện trước)
-    const sorted = all.sort((a, b) => {
-      const dateA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const dateB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      return dateA - dateB;
-    });
+    const sorted = [...all].sort(soSanhFcfs);
 
     // 5. Group by Department -> Position -> Employee for Accordion view
     const groups: Record<string, Record<string, Record<string, any[]>>> = {};
@@ -3430,7 +3524,7 @@ const Approvals: React.FC = () => {
       }
     });
 
-    return finalGroups;
+    return giuThuTuNhomOnDinh(finalGroups, activeTab);
   }, [
     activeTab,
     attendanceExplanations, approvedExplanations, rejectedExplanations,
@@ -3448,7 +3542,7 @@ const Approvals: React.FC = () => {
 
   // Gộp items thành cây Department -> Position -> Employee, y hệt logic trong
   // memoizedGroupedRequests ở trên — factor riêng để dùng lại cho việc tách Cấp 1/Cấp 2.
-  const buildDeptPosEmpGroups = (items: any[]) => {
+  const buildDeptPosEmpGroups = (items: any[], scope: string) => {
     const groups: Record<string, Record<string, Record<string, any[]>>> = {};
     items.forEach(item => {
       const itemEmpId = item.employee_id || (typeof item.employee === 'object' ? item.employee?.id : item.employee);
@@ -3466,7 +3560,7 @@ const Approvals: React.FC = () => {
     Object.keys(groups).sort().forEach(dept => {
       if (dept !== 'Đơn của Tôi') finalGroups[dept] = groups[dept];
     });
-    return finalGroups;
+    return giuThuTuNhomOnDinh(finalGroups, scope);
   };
 
   // Đơn QLTT ĐÃ duyệt nhưng HCNS chưa duyệt nốt. Chúng bị ẩn khỏi danh sách
@@ -3485,7 +3579,7 @@ const Approvals: React.FC = () => {
       { keepManagerApproved: true },
     ).filter((item: any) => item.direct_manager_approved && !item._isCa2);
     if (all.length === 0) return null;
-    return { groups: buildDeptPosEmpGroups(all), count: all.length };
+    return { groups: buildDeptPosEmpGroups([...all].sort(soSanhFcfs), 'manager-approved'), count: all.length };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     activeTab, isAdmin, isHR,
@@ -3556,11 +3650,7 @@ const Approvals: React.FC = () => {
       attendanceExplanations, pendingRegistrations, pendingLeaveRequests, pendingOvertimeRequests, pendingOnlineWorkRequests,
       pendingCa2.map(mapCa2ToRequestItem)
     );
-    const sorted = [...all].sort((a, b) => {
-      const dateA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const dateB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      return dateA - dateB;
-    });
+    const sorted = [...all].sort(soSanhFcfs);
 
     const level1Items = sorted.filter(item => !item.direct_manager_approved);
     // Cấp 2 = đơn đã qua QLTT, đang chờ HCNS duyệt -> việc của HCNS/Admin.
@@ -3572,8 +3662,8 @@ const Approvals: React.FC = () => {
     if (level1Items.length === 0 || level2Items.length === 0) return null;
 
     return {
-      level1Groups: buildDeptPosEmpGroups(level1Items),
-      level2Groups: buildDeptPosEmpGroups(level2Items),
+      level1Groups: buildDeptPosEmpGroups(level1Items, 'split'),
+      level2Groups: buildDeptPosEmpGroups(level2Items, 'split'),
       level1Count: level1Items.length,
       level2Count: level2Items.length,
     };
@@ -3795,6 +3885,32 @@ const Approvals: React.FC = () => {
           <span className="text-xs font-medium">Đã cập nhật dữ liệu mới</span>
         </div>
       </div>
+
+      {/* Xác nhận duyệt/từ chối thành công — ghi rõ đơn của ai */}
+      {actionToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-32px)] max-w-md"
+        >
+          <div
+            className={`px-4 py-3 rounded-xl shadow-lg flex items-start gap-3 text-sm font-medium text-white ${
+              actionToast.kind === 'warning' ? 'bg-amber-600' : 'bg-emerald-600'
+            }`}
+          >
+            <span aria-hidden="true" className="mt-0.5">{actionToast.kind === 'warning' ? '⚠' : '✓'}</span>
+            <span className="flex-1 whitespace-pre-line">{actionToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setActionToast(null)}
+              className="text-white/80 hover:text-white"
+              aria-label="Đóng"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Header trang — gộp 3 lớp tiêu đề cũ (h1 "Phê duyệt" + đoạn mô tả +
           h2 "Yêu cầu chờ duyệt/Có N yêu cầu") làm 1 cho gọn, theo pattern
@@ -4243,11 +4359,11 @@ const Approvals: React.FC = () => {
                             handleBulkApproveItems(allItemsInDept, `phòng ${deptName}`);
                           }}
                           className="flex items-center gap-1.5 h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-md transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-                          title={`Duyệt nhanh tất cả đơn của phòng ${deptName}`}
+                          title={`Duyệt ${pendingInDept} đơn của MỌI nhân viên trong phòng ${deptName}`}
                         >
                           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                          <span className="hidden sm:inline">Duyệt nhanh</span>
-                          <span className="sm:hidden">Duyệt</span>
+                          <span className="hidden sm:inline">Duyệt nhanh {pendingInDept} đơn cả phòng</span>
+                          <span className="sm:hidden">Duyệt {pendingInDept} đơn cả phòng</span>
                         </button>
                       )}
 
@@ -4386,11 +4502,11 @@ const Approvals: React.FC = () => {
                                     handleBulkApproveItems(allItemsInPos, `vị trí ${posName}`);
                                   }}
                                   className="shrink-0 flex items-center gap-1.5 h-8 px-3 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-xs font-medium rounded-md border border-emerald-200 transition-colors disabled:opacity-50 whitespace-nowrap"
-                                  title={`Duyệt nhanh tất cả đơn của vị trí ${posName}`}
+                                  title={`Duyệt ${pendingInPos} đơn của mọi nhân viên ở vị trí ${posName}`}
                                 >
                                   <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                                  <span className="hidden sm:inline">Duyệt nhanh {pendingInPos} đơn</span>
-                                  <span className="sm:hidden">Duyệt {pendingInPos}</span>
+                                  <span className="hidden sm:inline">Duyệt nhanh {pendingInPos} đơn ở vị trí này</span>
+                                  <span className="sm:hidden">Duyệt {pendingInPos} đơn ở vị trí này</span>
                                 </button>
                               )}
                               {hasBulkApprovePermission && activeTab === 'pending' && pendingInPos > 0 && (
@@ -4523,9 +4639,15 @@ const Approvals: React.FC = () => {
                                                 return iEmpId === empId;
                                               });
 
+                                              // Số đã dùng đọc đúng trường backend theo loại: đơn nghỉ phép cũng là event
+                                              // giải trình nên quota_used của nó là số lần GIẢI TRÌNH, không phải số ngày
+                                              // phép. leave_used có trên mọi đơn giải trình/nghỉ phép; online_work_used
+                                              // trên đơn online (đếm theo ngày, gồm cả đơn không nằm trên màn hình).
+                                              const usedField = type === 'LEAVE' ? 'leave_used' : type === 'ONLINE_WORK' ? 'online_work_used' : 'quota_used';
+                                              const carriers = type === 'LEAVE' ? [...allOfThisType, ...empItems] : allOfThisType;
+                                              const itemWithQuota = carriers.find((i: any) => i[usedField] !== undefined && i[usedField] !== null);
+                                              if (itemWithQuota) return Number(itemWithQuota[usedField]);
                                               if (allOfThisType.length === 0) return null;
-                                              const itemWithQuota = allOfThisType.find(i => i.quota_used !== undefined);
-                                              if (itemWithQuota && itemWithQuota.quota_used !== undefined) return itemWithQuota.quota_used;
                                               return allOfThisType.filter(i => (i.status === 'APPROVED' || i.hr_approved === true)).length;
                                             };
 
@@ -4593,6 +4715,7 @@ const Approvals: React.FC = () => {
                                                             {renderLeavePayCategoryBadge(item)}
                                                             <div className="text-sm font-medium text-gray-900">{getRequestTypeLabel(item)}</div>
                                                             <DeadlineExceptionBadge grants={getDeadlineExceptionFlags(item)} />
+                                                            {renderCa2OverdueBadge(item)}
                                                           </div>
                                                           <div className="text-xs text-gray-400 italic line-clamp-1 max-w-[200px]">{cleanReasonText(item.reason || item.work_plan || '', getRequestTypeLabel(item))}</div>
                                                         </div>
@@ -4763,6 +4886,7 @@ const Approvals: React.FC = () => {
                                                       </h3>
                                                       <div className="shrink-0 flex items-center gap-1">
                                                         <DeadlineExceptionBadge grants={getDeadlineExceptionFlags(item)} />
+                                                        {renderCa2OverdueBadge(item)}
                                                         {getStatusBadge(item, true)}
                                                       </div>
                                                     </div>
@@ -4873,11 +4997,10 @@ const Approvals: React.FC = () => {
                                             );
                                           })()}
                                         </div>
-                                        {/* 
-                                          QUY TẮC HIỂN THỊ: 
-                                          - Duyệt nhanh tất cả đơn (cấp nhân viên): CHỈ dành cho Admin và Nhân sự (HR).
-                                          - Quản lý (Manager) thông thường KHÔNG được sử dụng nút này để buộc phải xem chi tiết hoặc duyệt theo nhóm lớn hơn.
-                                        */}
+                                        {/* Nút cấp NHÂN VIÊN chỉ xử lý đơn của riêng người trong thẻ — nhãn
+                                            phải nói rõ phạm vi và không được nổi hơn nút cấp vị trí/phòng
+                                            (rộng hơn), kẻo người duyệt tưởng đã duyệt hết rồi để sót đơn
+                                            của người khác. Hiện khi hasBulkApprovePermission (gồm cả quản lý). */}
                                         {hasBulkApprovePermission && activeTab === 'pending' && pendingInEmp > 0 && (
                                           <div className="p-3 sm:p-4 flex flex-col sm:flex-row sm:justify-end gap-2 sm:gap-3 bg-gray-50/30 border-t border-gray-50">
                                             <button
@@ -4886,10 +5009,12 @@ const Approvals: React.FC = () => {
                                                 e.stopPropagation();
                                                 handleBulkRejectItems(items, `nhân viên ${empName}`);
                                               }}
-                                              className="flex items-center justify-center gap-2 h-10 px-3 sm:px-6 bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold rounded-lg shadow-lg shadow-rose-100 transition-all uppercase tracking-normal sm:tracking-wider disabled:opacity-50"
+                                              className="flex items-center justify-center gap-1.5 h-9 px-3 bg-rose-500 hover:bg-rose-600 text-white text-xs font-medium rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                                              title={`Chỉ từ chối đơn của ${empName}, không đụng đơn của người khác`}
                                             >
-                                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" /></svg>
-                                              Từ chối nhanh tất cả đơn
+                                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" /></svg>
+                                              <span className="hidden sm:inline">Từ chối nhanh đơn của nhân viên này</span>
+                                              <span className="sm:hidden">Từ chối đơn của NV này</span>
                                             </button>
                                             <button
                                               disabled={isBulkProcessing}
@@ -4897,11 +5022,12 @@ const Approvals: React.FC = () => {
                                                 e.stopPropagation();
                                                 handleBulkApproveItems(items, `nhân viên ${empName}`);
                                               }}
-                                              className="flex items-center justify-center gap-2 h-10 px-3 sm:px-6 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold rounded-lg shadow-lg shadow-emerald-100 transition-all uppercase tracking-normal sm:tracking-wider"
+                                              className="flex items-center justify-center gap-1.5 h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                                              title={`Chỉ duyệt ${pendingInEmp} đơn của ${empName}, không duyệt đơn của người khác`}
                                             >
-
-                                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                                              Duyệt nhanh tất cả đơn
+                                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
+                                              <span className="hidden sm:inline">Duyệt nhanh {pendingInEmp} đơn của nhân viên này</span>
+                                              <span className="sm:hidden">Duyệt {pendingInEmp} đơn của NV này</span>
                                             </button>
                                           </div>
                                         )}
@@ -6020,7 +6146,9 @@ const Approvals: React.FC = () => {
                     title: string; who?: string; note?: string; changes?: any; reset?: boolean;
                   };
                   const entries: Entry[] = [
-                    { at: req.created_at || null, kind: 'created', title: 'Tạo đơn', who: req.employee_name || undefined },
+                    // Mốc NỘP đơn (submitted_at), không phải lúc gõ vào hệ thống — đơn tạo hộ
+                    // sau sự việc mà lấy created_at thì hiện "duyệt trước khi tạo".
+                    { at: requestSubmittedAt(req) || null, kind: 'created', title: 'Tạo đơn', who: req.employee_name || undefined },
                     // Bỏ hẳn bản ghi chỉnh sửa mà thực chất KHÔNG đổi gì (dữ
                     // liệu cũ sinh từ lỗi so chuỗi "18:00" vs "18:00:00" —
                     // xem countRealEditChanges), trừ khi nó có kéo theo việc

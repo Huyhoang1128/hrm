@@ -204,9 +204,18 @@ const ApprovalActionModals: React.FC<ApprovalActionModalsProps> = ({
               <h3 className="text-lg font-bold text-white">Xác nhận duyệt nhanh</h3>
             </div>
             <div className="p-4 sm:p-6 overflow-y-auto flex-1">
-              <p className="text-gray-600 mb-2 leading-relaxed">
-                Bạn đang thực hiện duyệt nhanh cho <span className="font-semibold text-gray-900">{(bulkConfirmModal as any).name}</span>.
-              </p>
+              {/* Ba nút "Duyệt nhanh" (phòng / vị trí / nhân viên) mở cùng một hộp này —
+                  phạm vi phải nhìn thấy ngay, không chỉ là một dòng chữ xám. */}
+              <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5">
+                <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">Phạm vi duyệt</div>
+                <div className="mt-0.5 text-sm font-bold text-gray-900">
+                  {(bulkConfirmModal as any).name}
+                </div>
+                <p className="mt-1 text-xs text-emerald-800">
+                  Chỉ {(bulkConfirmModal as any).items?.length || 0} đơn trong phạm vi này được xử lý. Đơn của
+                  nhân viên / vị trí / phòng khác vẫn nằm nguyên trong hàng chờ.
+                </p>
+              </div>
 
               <div className="flex gap-2 mb-6">
                 <div className="flex-1 bg-emerald-50 border border-emerald-100 p-2 rounded-lg text-center">

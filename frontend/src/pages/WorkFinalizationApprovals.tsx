@@ -34,6 +34,8 @@ import {
 import { approvalService } from '../services/approval.service';
 import { employeesAPI } from '../utils/api';
 import { PROBATION_RATE_OPTIONS, WORK_FORM_OPTIONS } from '../constants/onboarding';
+import { formatMoneyDisplay } from '../utils/formatUtils';
+import { useSystemRules } from '../services/systemRules.service';
 
 const STATUS_LABELS: Record<ApprovalStatus, string> = {
   PENDING: 'Chờ duyệt',
@@ -77,6 +79,8 @@ const WORK_FORM_LABELS: Record<string, string> = {
 const WorkFinalizationApprovals: React.FC = () => {
   // Nhãn cấp bậc theo danh sách backend (RANK_CHOICES, system-rules "choices") — không chép bảng nhãn.
   const rankChoices = useHrChoices()?.rank;
+  // Tỷ lệ BH phần người lao động theo backend (system-rules payroll.insurance_rates) — không ghi cứng.
+  const insuranceRate = useSystemRules()?.payroll?.insurance_rates?.total;
   const formatRankDisplay = (value: any) => {
     if (value === undefined || value === null || value === '') return value;
     return choiceLabel(rankChoices, String(value).trim());
@@ -459,35 +463,10 @@ const WorkFinalizationApprovals: React.FC = () => {
     return value;
   };
 
-  const formatAmountWithCommas = (value: any) => {
-    if (value === undefined || value === null || value === '') return '-';
-
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return value.toLocaleString('en-US');
-    }
-
-    const text = String(value).trim();
-    if (!text) return '-';
-
-    if (/^-?\d+$/.test(text)) {
-      return Number(text).toLocaleString('en-US');
-    }
-
-    if (/^-?\d{1,3}(\.\d{3})+$/.test(text)) {
-      return Number(text.replace(/\./g, '')).toLocaleString('en-US');
-    }
-
-    if (/^-?\d{1,3}(,\d{3})+$/.test(text)) {
-      return text;
-    }
-
-    if (/^-?\d+(\.\d+)?$/.test(text)) {
-      const parsed = Number(text);
-      return Number.isFinite(parsed) ? parsed.toLocaleString('en-US') : text;
-    }
-
-    return text;
-  };
+  // Tiền: dấu chấm phân cách hàng nghìn như phần còn lại của app ("12.000.000", trước đây ra
+  // "12,000,000"), làm tròn tới đồng CHỈ khi hiện — giá trị trong dòng / file Excel giữ nguyên.
+  // Chữ không phải số (VD "Có", "-") giữ nguyên.
+  const formatAmountDisplay = (value: any) => formatMoneyDisplay(value);
 
   const formatProbationRateDisplay = (value: any) => {
     if (value === undefined || value === null || value === '') return '-';
@@ -784,7 +763,8 @@ const WorkFinalizationApprovals: React.FC = () => {
         employeeStatus,
         workForm,
       })
-        ? Number((insuranceBaseNumber * 0.105).toFixed(2))
+        && insuranceRate !== undefined
+        ? Number((insuranceBaseNumber * insuranceRate).toFixed(2))
         : undefined;
     const employmentStatusNotes = pickFirstAvailable(
       s.employment_status_notes,
@@ -859,7 +839,7 @@ const WorkFinalizationApprovals: React.FC = () => {
       decision_note: formatPreviewValue(pickFirstAvailable(decisionNoteOverride, row?.decision_note, row?.individual_decision_note)),
       decided_at: decidedAtRaw ? formatPreviewDateTime(decidedAtRaw) : '-',
     };
-  }, [formatProbationRateDisplay]);
+  }, [formatProbationRateDisplay, insuranceRate]);
 
   const sendPreviewPreparedRows = useMemo(() => {
     return activeSendPreviewEmployees.map((emp, index) => {
@@ -2075,12 +2055,12 @@ const WorkFinalizationApprovals: React.FC = () => {
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatPreviewDate(row.start_date)}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatPreviewDate(row.probation_end_date)}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.probation_rate}</td>
-                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.basic_salary)}</td>
-                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.allowance)}</td>
+                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.basic_salary)}</td>
+                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.allowance)}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.sales_percent}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.profit_percent}</td>
-                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.si_deduction}</td>
-                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.giam_tru_khac)}</td>
+                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.si_deduction)}</td>
+                          <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.giam_tru_khac)}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.employee_status}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.employment_status_notes}</td>
                           <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.sent_at}</td>
@@ -2318,12 +2298,12 @@ const WorkFinalizationApprovals: React.FC = () => {
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatPreviewDate(row.start_date)}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatPreviewDate(row.probation_end_date)}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.probation_rate}</td>
-                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.basic_salary)}</td>
-                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.allowance)}</td>
+                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.basic_salary)}</td>
+                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.allowance)}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.sales_percent}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.profit_percent}</td>
-                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.si_deduction}</td>
-                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.giam_tru_khac)}</td>
+                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.si_deduction)}</td>
+                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.giam_tru_khac)}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.employee_status}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.employment_status_notes}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.sent_at}</td>
@@ -2489,11 +2469,11 @@ const WorkFinalizationApprovals: React.FC = () => {
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatPreviewDate(row.start_date)}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatPreviewDate(row.probation_end_date)}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.probation_rate || '-'}</td>
-                              <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.basic_salary)}</td>
-                              <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountWithCommas(row.allowance)}</td>
+                              <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.basic_salary)}</td>
+                              <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.allowance)}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.sales_percent || '-'}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.profit_percent || '-'}</td>
-                              <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.si_deduction || '-'}</td>
+                              <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatAmountDisplay(row.si_deduction)}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.employee_status || '-'}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.employment_status_notes || '-'}</td>
                               <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.sent_at || '-'}</td>

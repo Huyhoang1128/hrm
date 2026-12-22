@@ -3,7 +3,11 @@ import { useAuth } from '../contexts/AuthContext';
 import AttendanceCalendar from '../components/AttendanceCalendar';
 import AttendanceView from './AttendanceView';
 import FinalizationLockBanner from '../components/FinalizationLockBanner';
-import { requestPeriod, shiftToPeriod, periodsOverlap, type DayPeriod } from '../utils/requestPeriod';
+import {
+  requestPeriod, shiftToPeriod, periodsOverlap, takenHalves, isMonthlyLeaveRequest, isUnauthorizedAbsenceRequest,
+  type DayPeriod,
+} from '../utils/requestPeriod';
+import { formatDay, requestSubmittedAt } from '../utils/dateUtils';
 import {
   attendanceService,
   AttendanceRecord,
@@ -385,6 +389,9 @@ const AttendanceManagement: React.FC = () => {
     return diffMinutes / 60;
   };
 
+  // Số giờ hiện tối đa 2 chữ số thập phân, bỏ số 0 thừa (3h57p = 3.95, không làm tròn thành
+  // 4.0 — backend lưu đúng 2 chữ số).
+  const formatHours = (hours: number) => String(Number(hours.toFixed(2)));
   const overtimeDuration = calculateOvertimeDuration();
   const extraHoursDuration = calculateExtraHoursDuration();
   const nightShiftDuration = calculateNightShiftDuration();
@@ -525,7 +532,18 @@ const AttendanceManagement: React.FC = () => {
       // late_minutes/early_leave_minutes thực tế.
       if (reason.id === 'late_minutes') return (detail?.late_minutes || 0) > 0;
       if (reason.id === 'early_leave_minutes') return (detail?.early_leave_minutes || 0) > 0;
-      if (reason.id === 'incomplete_attendance') return isIncomplete || detail?.status === 'ABSENT';
+      if (reason.id === 'incomplete_attendance') {
+        // Duyệt đơn công tác NỬA NGÀY xoá trạng thái quên chấm công của cả ngày
+        // (engine không tách buổi) — vẫn phải cho giải trình quên chấm công buổi
+        // còn lại khi ngày chưa đủ công, nếu không NV mất công buổi đó.
+        const hasHalfDayBusinessTrip = registrations.some((r: any) => {
+          const st = r.status?.toUpperCase();
+          if (r.event_type?.toUpperCase() !== 'EXPLANATION' || (st !== 'APPROVED' && st !== 'PENDING')) return false;
+          const rData = r.data || r;
+          return rData?.explanation_type?.toUpperCase() === 'BUSINESS_TRIP' && rData?.expected_status === 'HALF_DAY';
+        });
+        return isIncomplete || detail?.status === 'ABSENT' || (hasHalfDayBusinessTrip && detail?.status !== 'PRESENT');
+      }
       if (reason.id === 'machine_error') return isIncomplete || detail?.status === 'ABSENT';
       if (reason.id === 'first_day') return !detail || detail.status === 'ABSENT' || detail?.status === 'INCOMPLETE_ATTENDANCE';
       if (reason.id === 'business_trip') {
@@ -601,7 +619,13 @@ const AttendanceManagement: React.FC = () => {
     setFirstDayShift(null);
     setUnauthorizedAbsenceIsRange(false);
     setUnauthorizedAbsenceEndDate('');
-    setUnauthorizedAbsenceHalfDayPeriod('full_day');
+    // Ngày đã có đơn nghỉ không phép 1 buổi → chọn sẵn buổi còn lại (chỉ còn buổi đó).
+    const takenKpHalves = takenHalves(selectedDayData?.registrations || [], isUnauthorizedAbsenceRequest);
+    setUnauthorizedAbsenceHalfDayPeriod(
+      takenKpHalves.has('MORNING') && !takenKpHalves.has('AFTERNOON') ? 'afternoon'
+        : takenKpHalves.has('AFTERNOON') && !takenKpHalves.has('MORNING') ? 'morning'
+        : 'full_day'
+    );
     // Move to step 2 for contexts that have sub-reasons (including monthly_leave now)
     if (context && (context === 'explanation' || context === 'registration' || context === 'online_work' || context === 'monthly_leave' || context === 'unauthorized_absence')) {
       setCurrentStep(2);
@@ -997,7 +1021,16 @@ const AttendanceManagement: React.FC = () => {
 
         // r.id là ID thật của EmployeeEvent (nằm ở top-level, KHÔNG có trong
         // details/r.data) — cần giữ lại để có thể gọi API huỷ/xoá đúng đơn.
-        const item = { ...details, id: r.id ?? details.id };
+        // Giờ vào/ra (và số giờ tăng ca) cũng chỉ nằm ở top-level (cột
+        // check_in/check_out của event, không có trong data) — thiếu chúng thì
+        // form "Sửa đơn" điền sẵn ô giờ rỗng và bấm Lưu là xoá mất giờ đã lưu.
+        const item = {
+          ...details,
+          id: r.id ?? details.id,
+          check_in: r.check_in ?? details.check_in,
+          check_out: r.check_out ?? details.check_out,
+          overtime_hours: r.overtime_hours ?? details.overtime_hours,
+        };
         if (!item.created_at && day.date) {
             item.created_at = new Date(day.date).toISOString(); // fake created_at for sorting if missing
         }
@@ -1042,7 +1075,7 @@ const AttendanceManagement: React.FC = () => {
     });
 
     // Sắp xếp các mảng theo thời gian giảm dần
-    const sortByParam = (a: any, b: any) => new Date(b.created_at || b.event_date || 0).getTime() - new Date(a.created_at || a.event_date || 0).getTime();
+    const sortByParam = (a: any, b: any) => new Date(requestSubmittedAt(b) || b.event_date || 0).getTime() - new Date(requestSubmittedAt(a) || a.event_date || 0).getTime();
 
     explanations.sort(sortByParam);
     groupedRegistrations.sort(sortByParam);
@@ -1280,7 +1313,9 @@ const AttendanceManagement: React.FC = () => {
         showNotify('success', 'Đã lưu thay đổi', 'Đơn đã được cập nhật thành công.');
       } else if (item._type === 'registration') {
         const payload: any = { reason: editRequestForm.reason };
-        if (hasTimeRange(item)) {
+        // Chỉ gửi giờ khi có đủ cả hai: chuỗi rỗng nghĩa là bảo backend xoá
+        // giờ đang lưu, không phải ý người dùng khi chỉ sửa lý do.
+        if (hasTimeRange(item) && editRequestForm.start_time && editRequestForm.end_time) {
           payload.start_time = editRequestForm.start_time;
           payload.end_time = editRequestForm.end_time;
         }
@@ -2524,7 +2559,7 @@ const AttendanceManagement: React.FC = () => {
                   <div className="mt-3 text-center sm:mt-0 sm:ml-4 sm:text-left w-full">
                     <div className="flex justify-between items-start">
                       <h3 className="text-base md:text-lg leading-6 font-bold text-gray-900">
-                        Chi tiết ngày {selectedDate.toLocaleDateString('vi-VN')}
+                        Chi tiết ngày {formatDay(selectedDate)}
                       </h3>
                       <button
                         onClick={handleCloseModal}
@@ -2959,7 +2994,9 @@ const AttendanceManagement: React.FC = () => {
                               // dòng tạo đơn, nhưng KHÔNG được hiển thị mốc bịa
                               // (đó chính là lỗi "duyệt 1 giây sau khi tạo").
                               _sortAt: ev.data.direct_manager_approved_at ||
-                                new Date(new Date(ev.created_at).getTime() + 1000).toISOString(),
+                                (requestSubmittedAt(ev)
+                                  ? new Date(new Date(requestSubmittedAt(ev)).getTime() + 1000).toISOString()
+                                  : null),
                               data: {
                                 approval_level: 'DIRECT_MANAGER',
                                 approved_by_name:
@@ -2982,7 +3019,9 @@ const AttendanceManagement: React.FC = () => {
                               // Giờ duyệt THẬT — xem chú thích ở bước QLTT trên.
                               created_at: ev.data.hr_approved_at || null,
                               _sortAt: ev.data.hr_approved_at ||
-                                new Date(new Date(ev.created_at).getTime() + 2000).toISOString(),
+                                (requestSubmittedAt(ev)
+                                  ? new Date(new Date(requestSubmittedAt(ev)).getTime() + 2000).toISOString()
+                                  : null),
                               data: {
                                 approval_level: 'HR',
                                 approved_by_name: ev.data.hr_approved_by_name,
@@ -2998,8 +3037,8 @@ const AttendanceManagement: React.FC = () => {
 
                     const sortedEvents = [...allEvents].sort(
                       (a, b) =>
-                        new Date(a._sortAt || a.created_at).getTime() -
-                        new Date(b._sortAt || b.created_at).getTime()
+                        new Date(a._sortAt || requestSubmittedAt(a)).getTime() -
+                        new Date(b._sortAt || requestSubmittedAt(b)).getTime()
                     );
 
                     const hasAnyPunch = attendanceDetails.some(
@@ -3169,8 +3208,8 @@ const AttendanceManagement: React.FC = () => {
                                       </span>
                                     )}
                                     <time className="text-xs text-gray-500 ml-auto">
-                                      {ev.created_at
-                                        ? new Date(ev.created_at).toLocaleString('vi-VN')
+                                      {requestSubmittedAt(ev)
+                                        ? new Date(requestSubmittedAt(ev)).toLocaleString('vi-VN')
                                         : '—'}
                                     </time>
                                   </div>
@@ -3440,7 +3479,7 @@ const AttendanceManagement: React.FC = () => {
                       <div className="mt-2">
                         <p className="text-sm text-gray-500">
                           Gửi đơn bổ sung cho ngày{' '}
-                          {selectedDate.toLocaleDateString('vi-VN')}
+                          {formatDay(selectedDate)}
                         </p>
                       </div>
                     </div>
@@ -3549,15 +3588,12 @@ const AttendanceManagement: React.FC = () => {
                             r.status?.toUpperCase() === 'APPROVED' && 
                             r.event_type?.toUpperCase() === 'ONLINE_WORK'
                           );
-                          const hasApprovedLeave = registrations.some((r: any) =>
-                            r.status?.toUpperCase() === 'APPROVED' &&
-                            r.event_type?.toUpperCase() === 'EXPLANATION' &&
-                            r.data?.explanation_type === 'LEAVE'
-                          );
-                          const hasApprovedUnauthorizedAbsence = registrations.some((r: any) =>
-                            r.status?.toUpperCase() === 'APPROVED' &&
-                            r.event_type?.toUpperCase() === 'UNAUTHORIZED_ABSENCE'
-                          );
+                          // Đơn nghỉ nửa ngày: chỉ ẩn thẻ khi CẢ sáng lẫn chiều đã có đơn — đã có
+                          // đơn một buổi thì vẫn tạo được đơn cùng loại cho buổi còn lại. Nghỉ phép
+                          // tháng chỉ xét đơn đã duyệt (đơn chờ duyệt cùng buổi được ghi đè khi gửi
+                          // lại); nghỉ không phép xét cả đơn chờ duyệt.
+                          const hasApprovedLeave = takenHalves(registrations, isMonthlyLeaveRequest, ['APPROVED']).size >= 2;
+                          const hasApprovedUnauthorizedAbsence = takenHalves(registrations, isUnauthorizedAbsenceRequest).size >= 2;
 
                           const detail = attendanceDetails[0];
                           // Chỉ ẩn thẻ khi KHÔNG còn lý do giải trình nào khả dụng (đã lọc theo
@@ -3876,7 +3912,10 @@ const AttendanceManagement: React.FC = () => {
 
                                   if (isLeave) {
                                     const isLeaveType = rType === 'EXPLANATION' && rExplType === 'LEAVE';
+                                    // Buổi đọc theo half_day_period trước (lý do có thể là ghi chú tự do).
+                                    const period = requestPeriod(r);
                                     return isLeaveType && (
+                                      period === 'FULL_DAY' || period === shiftToPeriod(session) ||
                                       requestReasonMatchesSession(rReason, session) ||
                                       requestReasonMatchesSession(rReason, 'full_day')
                                     );
@@ -4309,7 +4348,7 @@ const AttendanceManagement: React.FC = () => {
                                       : 'text-violet-700'
                                       }`}
                                   >
-                                    {overtimeDuration.toFixed(1)} giờ
+                                    {formatHours(overtimeDuration)} giờ
                                   </span>
                                 </div>
 
@@ -4498,7 +4537,7 @@ const AttendanceManagement: React.FC = () => {
                                       : 'text-violet-700'
                                       }`}
                                   >
-                                    {extraHoursDuration.toFixed(1)} giờ
+                                    {formatHours(extraHoursDuration)} giờ
                                   </span>
                                 </div>
 
@@ -4691,7 +4730,7 @@ const AttendanceManagement: React.FC = () => {
                             <div className={`flex items-center justify-between bg-white rounded-xl border px-4 py-3 ${nightShiftDuration <= 0 || nightShiftDuration < 2 ? 'border-red-300' : 'border-gray-200'}`}>
                               <span className="text-sm text-gray-600">Tổng thời gian trực:</span>
                               <span className={`text-lg font-bold ${nightShiftDuration <= 0 || nightShiftDuration < 2 ? 'text-red-600' : 'text-violet-700'}`}>
-                                {nightShiftDuration.toFixed(1)} giờ
+                                {formatHours(nightShiftDuration)} giờ
                               </span>
                             </div>
                           )}
@@ -4824,7 +4863,7 @@ const AttendanceManagement: React.FC = () => {
                                       : 'text-violet-700'
                                       }`}
                                   >
-                                    {liveDuration.toFixed(1)} giờ
+                                    {formatHours(liveDuration)} giờ
                                   </span>
                                 </div>
                               </div>
@@ -5021,6 +5060,17 @@ const AttendanceManagement: React.FC = () => {
                           })()
                         : undefined;
                       const rangeInvalid = unauthorizedAbsenceIsRange && unauthorizedAbsenceEndDate && unauthorizedAbsenceEndDate < startDateStr;
+                      // Đã có đơn nghỉ không phép 1 buổi → chỉ tạo thêm được buổi còn lại.
+                      const takenKpHalves = takenHalves(selectedDayData?.registrations || [], isUnauthorizedAbsenceRequest);
+                      const kpShiftOptions = [
+                        { id: 'morning' as const, label: 'Nghỉ ca sáng' },
+                        { id: 'afternoon' as const, label: 'Nghỉ ca chiều' },
+                        { id: 'full_day' as const, label: 'Nghỉ cả ngày' },
+                      ].filter((shift) =>
+                        takenKpHalves.size === 0 ||
+                        (shift.id === 'morning' && !takenKpHalves.has('MORNING')) ||
+                        (shift.id === 'afternoon' && !takenKpHalves.has('AFTERNOON'))
+                      );
 
                       return (
                         <div className="space-y-3 mb-6 animate-fadeIn">
@@ -5046,12 +5096,13 @@ const AttendanceManagement: React.FC = () => {
                               <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
                                 Chọn ca
                               </p>
+                              {takenKpHalves.size > 0 && (
+                                <p className="text-xs text-amber-700">
+                                  Ngày này đã có đơn nghỉ không phép {takenKpHalves.has('MORNING') ? 'ca sáng' : 'ca chiều'} — chỉ tạo thêm được buổi còn lại.
+                                </p>
+                              )}
                               <div className="flex flex-wrap gap-3">
-                                {[
-                                  { id: 'morning' as const, label: 'Nghỉ ca sáng' },
-                                  { id: 'afternoon' as const, label: 'Nghỉ ca chiều' },
-                                  { id: 'full_day' as const, label: 'Nghỉ cả ngày' },
-                                ].map((shift) => {
+                                {kpShiftOptions.map((shift) => {
                                   const isSelected = unauthorizedAbsenceHalfDayPeriod === shift.id;
                                   return (
                                     <button
@@ -5616,12 +5667,7 @@ const AttendanceManagement: React.FC = () => {
                         </span>
                       </div>
                       <span className="text-sm font-bold text-gray-900">
-                        {selectedDate?.toLocaleDateString('vi-VN', {
-                          weekday: 'long',
-                          year: 'numeric',
-                          month: '2-digit',
-                          day: '2-digit',
-                        })}
+                        {formatDay(selectedDate, { weekday: true })}
                       </span>
                     </div>
 
@@ -5664,6 +5710,9 @@ const AttendanceManagement: React.FC = () => {
                     {/* Quota Warning for Explanation */}
                     {selectedContext === 'explanation' &&
                       (() => {
+                        // Công tác / ngày đầu đi làm / lỗi máy chấm công không tính lượt giải
+                        // trình (cùng danh sách isNonQuota ở chip lý do) — không cảnh báo hết lượt.
+                        if (['business_trip', 'first_day', 'machine_error'].includes(selectedReason as string)) return false;
                         // Hạn mức theo từng loại: chỉ cảnh báo khi RỔ của lý do đang chọn đã hết
                         // (by_type[giỏ] = số của rổ chứa giỏ đó — backend tính).
                         const quota = attendanceStats?.explanation_quota;
@@ -5888,8 +5937,7 @@ const AttendanceManagement: React.FC = () => {
                             })();
 
                             const dateStr = item.attendance_date || item.work_date || item.created_at;
-                            const fmtDate = (s: string) =>
-                              new Date(s).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                            const fmtDate = (s: string) => formatDay(s);
                             const isMultiDayGroup = item._groupIds?.length > 1 && item.start_date && item.end_date && item.start_date !== item.end_date;
                             const displayDate = isMultiDayGroup
                               ? `${fmtDate(item.start_date)} — ${fmtDate(item.end_date)}`

@@ -36,6 +36,37 @@ export const requestPeriod = (r: any): DayPeriod | null => {
 export const shiftToPeriod = (s: string | null | undefined): DayPeriod | null =>
   s === 'morning' ? 'MORNING' : s === 'afternoon' ? 'AFTERNOON' : s === 'full_day' ? 'FULL_DAY' : null;
 
+/** Các nửa ngày đã có đơn (trạng thái thuộc `statuses`) khớp `match` — đơn cả
+ * ngày hoặc không rõ buổi tính là chiếm cả sáng lẫn chiều. Dùng để vẫn cho tạo
+ * đơn nghỉ nửa ngày CÙNG LOẠI cho buổi còn lại. */
+export const takenHalves = (
+  registrations: any[],
+  match: (r: any) => boolean,
+  statuses: string[] = ['APPROVED', 'PENDING'],
+): Set<'MORNING' | 'AFTERNOON'> => {
+  const halves = new Set<'MORNING' | 'AFTERNOON'>();
+  for (const r of registrations || []) {
+    const status = String(r?.status || r?.data?.status || '').toUpperCase();
+    if (!statuses.includes(status) || !match(r)) continue;
+    const period = requestPeriod(r);
+    if (period === 'MORNING' || period === 'AFTERNOON') {
+      halves.add(period);
+    } else {
+      halves.add('MORNING');
+      halves.add('AFTERNOON');
+    }
+  }
+  return halves;
+};
+
+/** Đơn Nghỉ phép tháng (event giải trình loại LEAVE). */
+export const isMonthlyLeaveRequest = (r: any) =>
+  String(r?.event_type || '').toUpperCase() === 'EXPLANATION' && (r?.data || r)?.explanation_type === 'LEAVE';
+
+/** Đơn Nghỉ không phép. */
+export const isUnauthorizedAbsenceRequest = (r: any) =>
+  String(r?.event_type || '').toUpperCase() === 'UNAUTHORIZED_ABSENCE';
+
 /** Hai đơn có đụng nhau về buổi không. Không xác định được buổi của 1 bên thì
  * coi như đụng (giữ cách xử lý cũ); chỉ khi chắc chắn 1 đơn sáng, 1 đơn chiều
  * mới coi là không đụng — vd nghỉ không phép sáng + nghỉ phép chiều cùng ngày. */

@@ -68,6 +68,10 @@ export interface Ca2PendingApprovalRow extends Ca2Request {
   employee_code: string;
   employee_name: string;
   department_name: string | null;
+  /** Người xem duyệt được ngày này không (backend tính cả mở khoá CA2). Thiếu thì web tự suy. */
+  co_the_duyet?: boolean;
+  /** Đã có mở khoá đặc biệt loại CA2 cho ngày này. */
+  da_mo_khoa?: boolean;
 }
 
 export interface ShiftOverviewDay {

@@ -31,6 +31,7 @@ import { attendanceService, AttendanceRecord } from '../services/attendance.serv
 import { approvalService } from '../services/approval.service';
 import shiftRegistrationService, { Ca2Request, caLabels } from '../services/shiftRegistration.service';
 import { EDIT_FIELD_LABELS, sortEditChanges, formatEditValue, countRealEditChanges } from '../utils/editHistory';
+import { formatDay } from '../utils/dateUtils';
 
 // Khối "chọn 1 nhân viên xong thì xem KPI/lịch/chi tiết ngày" DÙNG CHUNG cho
 // tab "Nhân viên" (AttendanceView.tsx) VÀ trang "Chốt công" (WorkFinalization.tsx)
@@ -705,9 +706,8 @@ const EmployeeMonthAttendance: React.FC<EmployeeMonthAttendanceProps> = ({
     return 'INCOMPLETE';
   };
 
-  const formatDate = (date: Date) => date.toLocaleDateString('vi-VN', {
-    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
-  });
+  // Ngày lịch: lấy đúng ngày đã bấm (getDate), không qua toLocaleDateString.
+  const formatDate = (date: Date) => formatDay(date, { long: true });
 
   return (
     <div>

@@ -160,7 +160,7 @@ const WorkFinalizationApprovalPanel: React.FC<WorkFinalizationApprovalPanelProps
                           <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{item.probation_end_date || item.probation_end || '-'}</td>
                           <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{formatProbationRateDisplay(item.probation_rate || item.probation_ratio || '-')}</td>
                           <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{formatWfAllowance(getEmpField(item,'basic_salary'))}</td>
-                          <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{getEmpField(item,'allowance')}</td>
+                          <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{formatWfAllowance(getEmpField(item,'allowance'))}</td>
                           <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{item.sales_percent || item.sales_ratio || '-'}</td>
                           <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{item.profit_percent || item.profit_ratio || '-'}</td>
                           <td className="px-6 py-5 whitespace-nowrap text-sm text-gray-700">{getWfSiDeduction(item)}</td>
@@ -386,7 +386,7 @@ const WorkFinalizationApprovalPanel: React.FC<WorkFinalizationApprovalPanelProps
                           </div>
                         <div className="flex flex-col">
                           <span className="text-xs text-gray-400">Phụ cấp</span>
-                          <span className="font-medium">{getEmpField(item,'allowance')}</span>
+                          <span className="font-medium">{formatWfAllowance(getEmpField(item,'allowance'))}</span>
                         </div>
                         <div className="flex flex-col">
                           <span className="text-xs text-gray-400">Tình trạng</span>
