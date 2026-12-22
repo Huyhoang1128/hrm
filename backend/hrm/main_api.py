@@ -1,6 +1,7 @@
 from .constant import EVENT_RULE_CATEGORY_MAP
 from hrm.event import Event
 from .attendance_day_merge import merged_times
+from .probation_policy import is_probation_on
 from .rules import RuleRegistry, get_rules_for_employee, initialize_rule_registry
 import copy
 import logging
@@ -3296,11 +3297,11 @@ class EmployeeState:
                     if not event_data.get('half_day_period'):
                         event_data['half_day_period'] = ref_data.get('half_day_period', '')
 
-            # Nhân viên thử việc (PROBATION) không tính công từ đơn nghỉ phép
+            # Ngày còn thử việc thì không tính công từ đơn nghỉ phép — xét theo ngày nghỉ, không theo loại
+            # hợp đồng hiện tại (đã qua ngày hết thử việc là được tính).
             if (
                 event.event_type == "leave_request"
-                and employee_obj is not None
-                and getattr(employee_obj, 'contract_type', None) in PROBATION_CONTRACT_TYPES
+                and is_probation_on(employee_obj, event.event_date)
             ):
                 print(f"[replay_month] Bỏ qua leave_request cho nhân viên thử việc ngày {event.event_date}")
                 continue

@@ -32,6 +32,7 @@ from .models import Asset, AssetAssignmentHistory, AssetMaintenance, OnboardingD
 from .event_models import EmployeeEvent
 from .attendance_models import OnlineWorkRequest
 from .main_api import EmployeeState
+from .probation_policy import is_probation_on
 from collections import defaultdict
 from .serializers import (
     EmployeeSerializer, EmployeeCreateSerializer, EmployeeListSerializer,
@@ -2286,29 +2287,31 @@ class MonthlyLeaveViewSet(AttendanceExplanationViewSet):
                 pass
 
         emp = self._get_current_employee(request)
-        if emp:
-            contract_type = str(getattr(emp, 'contract_type', '') or '').strip().upper()
-            rank = str(getattr(emp, 'rank', '') or '').strip().upper()
-            if contract_type in PROBATION_CONTRACT_TYPES:
-                # Cho phép nếu ngày nghỉ đã sau ngày kết thúc thử việc — HR
-                # có thể chưa kịp update contract_type sau khi NV pass thử
-                # việc, nhưng nếu probation_end_date đã qua thì NV đã chính
-                # thức tại ngày nghỉ, nên vẫn được tạo đơn.
-                probation_end = getattr(emp, 'probation_end_date', None)
-                leave_date = data.get('attendance_date')
-                if isinstance(leave_date, str):
-                    try:
-                        leave_date = date.fromisoformat(leave_date)
-                    except (ValueError, TypeError):
-                        leave_date = None
-                still_in_probation = not (
-                    probation_end and leave_date and leave_date > probation_end
+        # Xét người NGHỈ (employee_id của đơn — HCNS có thể tạo hộ), không phải người tạo đơn.
+        leave_emp = None
+        try:
+            if data.get('employee_id'):
+                leave_emp = Employee.objects.filter(id=int(data.get('employee_id'))).first()
+        except (TypeError, ValueError):
+            leave_emp = None
+        leave_emp = leave_emp or emp
+        if leave_emp:
+            rank = str(getattr(leave_emp, 'rank', '') or '').strip().upper()
+            # Ngày nghỉ còn trong thời gian thử việc thì không được làm đơn — xét theo NGÀY NGHỈ so với ngày hết
+            # thử việc, không theo loại hợp đồng hiện tại (HCNS có thể chưa kịp đổi sau khi hết thử việc).
+            leave_date = data.get('attendance_date')
+            if isinstance(leave_date, str):
+                try:
+                    leave_date = date.fromisoformat(leave_date)
+                except (ValueError, TypeError):
+                    leave_date = None
+            if is_probation_on(leave_emp, leave_date or timezone.localdate()):
+                het = getattr(leave_emp, 'probation_end_date', None)
+                return Response(
+                    {'error': 'Nhân viên thử việc không được phép tạo đơn nghỉ phép'
+                              + (f' (thử việc đến hết {het:%d/%m/%Y}).' if het else '.')},
+                    status=status.HTTP_403_FORBIDDEN,
                 )
-                if still_in_probation:
-                    return Response(
-                        {'error': 'Nhân viên thử việc không được phép tạo đơn nghỉ phép.'},
-                        status=status.HTTP_403_FORBIDDEN,
-                    )
             if rank == 'INTERN':
                 return Response(
                     {'error': 'Nhân viên cấp bậc INTERN không được phép tạo đơn nghỉ phép.'},
