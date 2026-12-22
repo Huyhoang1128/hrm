@@ -7,6 +7,7 @@
 
 import React from 'react';
 import { choiceLabel, useHrChoices } from '../utils/hrChoices';
+import { formatMoneyDisplay } from '../utils/formatUtils';
 
 // ---------------------------------------------------------------------------
 // Inline helpers (pure functions, no external deps)
@@ -46,6 +47,13 @@ const formatWorkNumber = (value: any, decimals = 1): string => {
   const num = parseFloat(value);
   if (isNaN(num)) return '-';
   return num === 0 ? '-' : num.toFixed(decimals);
+};
+
+/** Tiền (phạt, giảm trừ khác): "700.000" thay vì "700000.0"; 0 / trống → "-" như formatWorkNumber. */
+const formatMoneyCell = (value: any): string => {
+  const num = parseFloat(value);
+  if (isNaN(num) || num === 0) return '-';
+  return formatMoneyDisplay(num);
 };
 
 // ---------------------------------------------------------------------------
@@ -249,10 +257,10 @@ const AttendanceWfDetailModal: React.FC<AttendanceWfDetailModalProps> = ({
                           {formatWorkNumber(getWfValue(emp, ['nghi_phep_thang'], null))}
                         </td>
                         <td className="px-5 py-4 text-sm text-center text-rose-600 font-semibold">
-                          {formatWorkNumber(getWfValue(emp, ['tong_phat'], null))}
+                          {formatMoneyCell(getWfValue(emp, ['tong_phat'], null))}
                         </td>
                         <td className="px-5 py-4 text-sm text-center text-rose-600">
-                          {formatWorkNumber(getWfValue(emp, ['giam_tru_khac'], null))}
+                          {formatMoneyCell(getWfValue(emp, ['giam_tru_khac'], null))}
                         </td>
                         {/* Meta */}
                         <td className="px-5 py-4 text-sm text-gray-700">
@@ -399,7 +407,7 @@ const AttendanceWfDetailModal: React.FC<AttendanceWfDetailModalProps> = ({
                             )}
                             {emp.tong_phat != null && parseFloat(emp.tong_phat) > 0 && (
                               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-100">
-                                Phạt: {formatWorkNumber(emp.tong_phat)}
+                                Phạt: {formatMoneyCell(emp.tong_phat)}
                               </span>
                             )}
                           </div>
@@ -428,8 +436,8 @@ const AttendanceWfDetailModal: React.FC<AttendanceWfDetailModalProps> = ({
                               <div className="bg-emerald-50 p-2.5 rounded-lg border border-emerald-100"><span className="text-xs text-emerald-600">Nghỉ phép tháng</span><div className="text-xs font-semibold text-emerald-700">{formatWorkNumber(emp.nghi_phep_thang)}</div></div>
                               {(parseFloat(emp.tong_phat) > 0 || parseFloat(emp.giam_tru_khac) > 0) && (
                                 <>
-                                  <div className="bg-rose-50 p-2.5 rounded-lg border border-rose-100"><span className="text-xs text-rose-600">Tổng phạt</span><div className="text-xs font-semibold text-rose-700">{formatWorkNumber(emp.tong_phat)}</div></div>
-                                  <div className="bg-rose-50 p-2.5 rounded-lg border border-rose-100"><span className="text-xs text-rose-600">Giảm trừ khác</span><div className="text-xs font-semibold text-rose-700">{formatWorkNumber(emp.giam_tru_khac)}</div></div>
+                                  <div className="bg-rose-50 p-2.5 rounded-lg border border-rose-100"><span className="text-xs text-rose-600">Tổng phạt</span><div className="text-xs font-semibold text-rose-700">{formatMoneyCell(emp.tong_phat)}</div></div>
+                                  <div className="bg-rose-50 p-2.5 rounded-lg border border-rose-100"><span className="text-xs text-rose-600">Giảm trừ khác</span><div className="text-xs font-semibold text-rose-700">{formatMoneyCell(emp.giam_tru_khac)}</div></div>
                                 </>
                               )}
                               <div className="bg-gray-900 p-2.5 rounded-lg border border-gray-900 col-span-2"><span className="text-xs text-gray-300">Tình trạng</span><div className="text-xs font-semibold text-white">{getWfValue(emp, ['tinh_trang', 'employee_status', 'status'])}</div></div>

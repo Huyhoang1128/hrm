@@ -46,6 +46,7 @@ import FeedbackDialog from '../components/FeedbackDialog';
 import PdfFrame from '../components/Common/PdfFrame';
 import { formatBytes, useSystemRules } from '../services/systemRules.service';
 import { choiceLabel } from '../utils/hrChoices';
+import { formatMoneyDisplay } from '../utils/formatUtils';
 
 interface TeamMember {
   id: number;
@@ -424,8 +425,9 @@ const Profile: React.FC = () => {
     return `${dd}/${mm}/${yyyy}`;
   };
 
-  const formatCurrency = (n: number) =>
-    n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' VNĐ';
+  // basic_salary về từ API là Decimal dạng chuỗi ("6000000.00") — chèn dấu chấm thẳng vào
+  // chuỗi đó từng ra "6.000.000.00 VNĐ"; đọc thành số trước rồi mới định dạng.
+  const formatCurrency = (n: number | string) => `${formatMoneyDisplay(n)} VNĐ`;
 
   const getGenderText = (gender: string) => {
     switch (gender) {

@@ -21,6 +21,7 @@ import deadlineExceptionService, { AppliedDeadlineException } from '../services/
 import { DeadlineExceptionBadge, DeadlineExceptionDetail } from '../components/approvals/DeadlineExceptionFlag';
 import { useNotePrompt } from '../components/NotePromptDialog';
 import { dateKey, formatDay, toCalendarDate } from '../utils/dateUtils';
+import { formatVND, parseMoney } from '../utils/formatUtils';
 import { useSystemRules } from '../services/systemRules.service';
 import { choiceLabel } from '../utils/hrChoices';
 
@@ -3006,11 +3007,13 @@ const Approvals: React.FC = () => {
     return str;
   };
 
+  // Tiền ở bảng công tháng: làm tròn tới đồng CHỈ khi hiện (khấu trừ BHXH = mức đóng × tỉ lệ có
+  // thể lẻ, VD 577.500,25); chuỗi "12,000,000" / "6000000.00" đọc thành số trước.
   const formatWfAllowance = (value: any) => {
     if (value === undefined || value === null || value === '') return '-';
-    const num = Number(value);
-    if (Number.isNaN(num)) return String(value);
-    return `${num.toLocaleString('vi-VN')} VNĐ`;
+    const num = parseMoney(value);
+    if (num === null) return String(value);
+    return formatVND(Math.round(num));
   };
 
   const getDoctorTeamDisplay = (data: any) => {

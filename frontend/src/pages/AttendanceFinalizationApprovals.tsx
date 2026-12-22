@@ -29,6 +29,7 @@ import {
 import { approvalService } from '../services/approval.service';
 import { employeesAPI } from '../utils/api';
 import { choiceLabel, useHrChoices } from '../utils/hrChoices';
+import { formatMoneyDisplay } from '../utils/formatUtils';
 import { WORK_FORM_OPTIONS } from '../constants/onboarding';
 
 const STATUS_LABELS: Record<ApprovalStatus, string> = {
@@ -1536,7 +1537,7 @@ const AttendanceFinalizationApprovals: React.FC = () => {
                             <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.tong_cong}</td>
                             <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.tang_ca}</td>
                             <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.nghi_phep_thang}</td>
-                            <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.phu_cap_gui_xe}</td>
+                            <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{formatMoneyDisplay(row.phu_cap_gui_xe)}</td>
                             <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.employee_status}</td>
                             <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{row.sent_at}</td>
                             <td className="px-4 py-3 whitespace-nowrap">
@@ -1710,7 +1711,7 @@ const AttendanceFinalizationApprovals: React.FC = () => {
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.tong_cong}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.tang_ca}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.nghi_phep_thang}</td>
-                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.phu_cap_gui_xe}</td>
+                              <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{formatMoneyDisplay(row.phu_cap_gui_xe)}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.employee_status}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.sent_at}</td>
                               <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{row.decision_label === '-' ? 'Chưa quyết định' : row.decision_label}</td>
@@ -1791,7 +1792,7 @@ const AttendanceFinalizationApprovals: React.FC = () => {
               <div><span className="text-gray-500">Công thực tế:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.cong_chinh_thuc}</span></div>
               <div><span className="text-gray-500">Tăng ca:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.tang_ca}</span></div>
               <div><span className="text-gray-500">Nghỉ phép tháng:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.nghi_phep_thang}</span></div>
-              <div><span className="text-gray-500">Phụ cấp gửi xe:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.phu_cap_gui_xe}</span></div>
+              <div><span className="text-gray-500">Phụ cấp gửi xe:</span> <span className="font-medium text-gray-900">{formatMoneyDisplay(selectedEmployeeDetail.phu_cap_gui_xe)}</span></div>
               <div><span className="text-gray-500">Tình trạng:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.employee_status}</span></div>
               <div><span className="text-gray-500">Quyết định:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.decision_label === '-' ? 'Chưa quyết định' : selectedEmployeeDetail.decision_label}</span></div>
               <div className="md:col-span-2"><span className="text-gray-500">Ghi chú:</span> <span className="font-medium text-gray-900">{selectedEmployeeDetail.decision_note || '-'}</span></div>
