@@ -166,6 +166,7 @@ class EmployeeState:
         # hiệu lực đúng ngày vi phạm, không phải ngày tính lại.
         self._penalty_date = None
         self._approved_off_duty_dates = set()  # Lưu các ngày đã được duyệt ra trực
+        self._off_duty_credited_dates = set()  # Ngày đã cộng 1 công ra trực (tối đa 1 công/ngày dù nhiều đơn)
         self.position_code = None  # Mã vị trí của nhân viên (e.g. "NV_TELESALE")
         # {'YYYY-MM-DD': N} — ngày NV hưởng chế độ con nhỏ, được đi muộn / về sớm thêm
         # N phút mỗi chiều (hrm/child_care_regime.py, nạp trong replay_month).
@@ -1683,11 +1684,21 @@ class EmployeeState:
         
         # --- Xử lý riêng cho RA TRỰC (OFF_DUTY) ---
         if registration_type == "OFF_DUTY" or event.event_type == "off_duty":
+            event_date = event.data.get("date")
+
+            # Tối đa 1 công/ngày: nhiều đơn Ra trực cùng ngày (kể cả đơn nhập trùng) không
+            # cộng dồn thành 2 công. Đơn thứ 2 trở đi bỏ qua hoàn toàn (công + xoá phạt đã do
+            # đơn đầu xử lý).
+            if event_date and event_date in self._off_duty_credited_dates:
+                print(f"[Overtime Rule] Đơn Ra trực ({event_date}) -> đã tính 1 công ra trực hôm nay, bỏ qua đơn trùng")
+                return {}
+
             # Ra trực mặc định được tính 1 công và ghi đè các lỗi khác (đã skip ở shift rules)
             effects["nua_ngay_cong"] = 1.0
-            
+            if event_date:
+                self._off_duty_credited_dates.add(event_date)
+
             # Xóa triệt để các lỗi phạt nếu có (đảm bảo an toàn nếu shift rules chưa skip)
-            event_date = event.data.get("date")
             if event_date:
                 penalty_on_day = self._get_penalty_for_date(event_date)
                 if penalty_on_day > 0:
