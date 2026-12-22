@@ -215,6 +215,9 @@ class EmployeeState:
         # (employee.DepartmentScheduleChange) thì mỗi thứ 7 theo lịch của chính ngày đó.
         # Ngày không có trong map thì dùng saturday_afternoon_always_workday.
         self._saturday_afternoon_by_date = {}
+        # Thứ 7 tuần 2/4 nghỉ chiều: công "nền" (chấm công / phép / giải trình) đã cộng theo ngày —
+        # xem _cap_saturday_half_day.
+        self._saturday_half_day_base = {}
         # Cache trong đời 1 EmployeeState (= đúng phạm vi 1 lượt replay_month
         # cho 1 nhân viên) cho get_all_candidate_shifts_for_employee — tránh
         # N+1 query lặp lại Employee+ShiftConfig scope mỗi ngày trong tháng
@@ -256,6 +259,51 @@ class EmployeeState:
         # chấm công nằm trong khung này không dùng để tự nhận diện ca (xem
         # _punches_for_shift_detection). Dựng ở replay_month.
         self._approved_overtime_windows = {}
+
+    # Thứ 7 tuần 2/4 nghỉ chiều: ngày đó tối đa 0,5 công dù đơn phép / giải trình / chấm công cộng dồn
+    # (vd phép sáng + vẫn chấm công sáng, hay phép cả ngày, đều ra 1 công). Đơn công tác / làm tại nhà
+    # buổi chiều đã duyệt vẫn được tính thêm.
+    _SATURDAY_HALF_DAY_BONUS_EXPLANATIONS = frozenset({"BUSINESS_TRIP", "WORK_FROM_HOME"})
+
+    def _is_saturday_half_day(self, day) -> bool:
+        """Thứ 7 tuần 2/4 mà người này KHÔNG làm chiều (cờ / ngoại lệ lịch của chính ngày đó)."""
+        if day.weekday() != 5 or (day.day - 1) // 7 + 1 not in (2, 4):
+            return False
+        return not self._saturday_afternoon_workday_on(day)
+
+    def _cap_saturday_half_day(self, event, effects: dict) -> dict:
+        """Chặn công "nền" của thứ 7 tuần 2/4 nghỉ chiều ở 0,5."""
+        credit = (effects.get("nua_ngay_cong") or 0) + (effects.get("ngay_du_cong") or 0)
+        if credit <= 0:
+            return effects
+        if event.event_type not in ("attendance", "leave_request", "explanation_approval"):
+            return effects  # đơn online / tăng ca / ra trực…: giữ nguyên
+        date_str = event.data.get("date")
+        try:
+            day = _dt.date.fromisoformat(str(date_str)[:10])
+        except (TypeError, ValueError):
+            return effects
+        if not self._is_saturday_half_day(day):
+            return effects
+        if (event.event_type == "explanation_approval"
+                and (event.data.get("explanation_type") or "") in self._SATURDAY_HALF_DAY_BONUS_EXPLANATIONS):
+            return effects  # công tác / làm tại nhà buổi chiều: vẫn tính thêm
+        used = self._saturday_half_day_base.get(date_str, 0.0)
+        allowed = max(0.0, 0.5 - used)
+        if credit > allowed:
+            effects = dict(effects)
+            effects.pop("ngay_du_cong", None)
+            effects["nua_ngay_cong"] = allowed
+            # Phép cả ngày vào ngày chỉ làm sáng: chỉ tính / chỉ trừ 0,5 ngày phép.
+            if (effects.get("nghi_phep") or 0) > 0.5:
+                effects["nghi_phep"] = 0.5
+            if (effects.get("remaining_annual_leave") or 0) < -0.5:
+                effects["remaining_annual_leave"] = -0.5
+            print(f"[Thứ 7 nửa ngày] {date_str}: {event.event_type} {credit:.1f} công → {allowed:.1f} "
+                  f"(thứ 7 tuần 2/4 nghỉ chiều, tối đa 0,5 công)")
+            credit = allowed
+        self._saturday_half_day_base[date_str] = used + credit
+        return effects
 
     def _saturday_afternoon_workday_on(self, day) -> bool:
         """Chiều thứ 7 ngày `day` có là giờ làm (làm chiều T7 mọi tuần) không — theo
@@ -1138,6 +1186,9 @@ class EmployeeState:
                     f"→ làm tròn về 1.0 (tăng ca cần làm đơn riêng)"
                 )
                 all_effects["nua_ngay_cong"] = 1.0
+
+        # --- Thứ 7 tuần 2/4 nghỉ chiều: tối đa 0,5 công (trừ đơn công tác / làm tại nhà) ---
+        all_effects = self._cap_saturday_half_day(event, all_effects)
 
         # --- Commit all effects to state ---
         self._commit_effects(all_effects)
