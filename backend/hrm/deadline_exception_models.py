@@ -195,6 +195,41 @@ def grant_types_for_event(event) -> list:
     return types
 
 
+def _parse_iso(value):
+    import datetime as _dt
+    from django.utils import timezone
+
+    if not value:
+        return None
+    try:
+        parsed = _dt.datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return timezone.make_aware(parsed) if timezone.is_naive(parsed) else parsed
+
+
+def _grant_served_after_creation(event, grant) -> bool:
+    """Lượt mở khoá tạo SAU khi đơn đã có chỉ gỡ hạn cho các bước làm sau lúc mở
+    bởi người KHÔNG phải HCNS/Admin: QLTT duyệt, chủ đơn tự sửa/huỷ. Bước của
+    HCNS/Admin không cần mở khoá vì họ luôn duyệt ngoại lệ được.
+
+    Mở khoá gắn theo NV/ngày/loại đơn, không theo buổi: mở cho đơn buổi chiều thì
+    đơn buổi sáng cùng ngày mà QLTT đã duyệt từ trước không được gắn cờ."""
+    d = event.data or {}
+    if not d.get("direct_manager_approved"):
+        return True  # QLTT còn phải duyệt (hoặc đã từ chối/huỷ) → giữ như cũ
+    qltt_at = _parse_iso(d.get("direct_manager_approved_at"))
+    if qltt_at is None or qltt_at >= grant.created_at:
+        return True  # đơn cũ thiếu mốc duyệt, hoặc QLTT duyệt sau lúc mở
+    if (d.get("status") or "").upper() == "CANCELLED":
+        return True  # không rõ ai huỷ → giữ như cũ
+    for edit in d.get("edit_history") or ():
+        edited_at = _parse_iso(edit.get("edited_at"))
+        if edited_at and edited_at >= grant.created_at and edit.get("edited_by_id") == event.employee_id:
+            return True
+    return False
+
+
 def find_applied_grants_for_events(events) -> dict:
     """{event_id: [grant, ...]} — các lượt mở khoá đã CÓ HIỆU LỰC trong lúc
     đơn còn được xử lý: tạo trước thời điểm xử lý cuối cùng của đơn (còn chờ
@@ -224,6 +259,8 @@ def find_applied_grants_for_events(events) -> dict:
                 if g.created_at > last_action:
                     continue
                 if g.revoked_at and e.created_at and g.revoked_at < e.created_at:
+                    continue
+                if e.created_at and g.created_at > e.created_at and not _grant_served_after_creation(e, g):
                     continue
                 applied.append(g)
         if applied:

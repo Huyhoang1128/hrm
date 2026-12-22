@@ -88,6 +88,41 @@ class DeadlineExceptionEventFlagTests(APITestCase):
         later = self._event(created_at=timezone.now() + dt.timedelta(minutes=1))
         self.assertNotIn(str(later.id), self._flags(later))
 
+    def _absence(self, created_at, period, **data):
+        ev = EmployeeEvent.objects.create(
+            employee=self.staff, event_date=DAY, event_type=EmployeeEvent.EventType.UNAUTHORIZED_ABSENCE,
+            data={'status': 'PENDING', 'registration_type': 'UNAUTHORIZED_ABSENCE',
+                  'expected_status': 'HALF_DAY', 'half_day_period': period, **data},
+        )
+        EmployeeEvent.objects.filter(pk=ev.pk).update(created_at=created_at, updated_at=created_at)
+        ev.refresh_from_db()
+        return ev
+
+    def test_grant_for_afternoon_does_not_flag_morning_already_approved_by_manager(self):
+        # Đơn sáng QLTT duyệt từ trước, HCNS mở khoá cho đơn chiều cùng ngày.
+        sang = self._absence(self.t0, 'MORNING', direct_manager_approved=True,
+                             direct_manager_approved_at=(self.t0 + dt.timedelta(hours=1)).isoformat())
+        chieu = self._absence(self.t0 + dt.timedelta(days=1), 'AFTERNOON')
+        self._grant(request_type='UNAUTHORIZED_ABSENCE', at=self.t0 + dt.timedelta(days=2))
+
+        flags = self._flags(sang, chieu)
+        self.assertNotIn(str(sang.id), flags)
+        self.assertIn(str(chieu.id), flags)  # QLTT còn phải duyệt → mở khoá gỡ hạn duyệt
+
+        # QLTT duyệt đơn chiều SAU lúc mở khoá → vẫn là nhờ mở khoá.
+        chieu.data.update(direct_manager_approved=True,
+                          direct_manager_approved_at=(self.t0 + dt.timedelta(days=2, hours=1)).isoformat())
+        chieu.save()
+        self.assertIn(str(chieu.id), self._flags(chieu))
+
+    def test_owner_edit_after_grant_is_flagged(self):
+        ev = self._absence(self.t0, 'MORNING', direct_manager_approved=True,
+                           direct_manager_approved_at=(self.t0 + dt.timedelta(hours=1)).isoformat(),
+                           edit_history=[{'edited_at': (self.t0 + dt.timedelta(days=3)).isoformat(),
+                                          'edited_by_id': self.staff.id, 'changes': {}}])
+        self._grant(request_type='UNAUTHORIZED_ABSENCE', at=self.t0 + dt.timedelta(days=2))
+        self.assertIn(str(ev.id), self._flags(ev))
+
     def test_can_grant_again_after_revoke(self):
         g = self._grant()
         self.client.delete(f'/api-hrm/deadline-exceptions/{g.id}/')
