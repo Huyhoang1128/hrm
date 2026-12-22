@@ -727,6 +727,12 @@ const Approvals: React.FC = () => {
 
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(new Date());
   const [showRefreshToast, setShowRefreshToast] = useState(false);
+  // Toast xác nhận sau khi server đã duyệt/từ chối xong — ghi rõ đơn của ai.
+  const [actionToast, setActionToast] = useState<{ text: string; kind: 'success' | 'warning' } | null>(null);
+  const actionToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (actionToastTimerRef.current) clearTimeout(actionToastTimerRef.current);
+  }, []);
 
   // Skeleton component for better UX
   const SkeletonItem = () => (
@@ -1675,6 +1681,43 @@ const Approvals: React.FC = () => {
 
   const sortRequestsFcfs = (items: any[]) => [...(items || [])].sort(soSanhFcfs);
 
+  /** Giữ nguyên thứ tự Vị trí / Nhân viên trong mỗi phòng giữa các lần render.
+   *  Cây phòng → vị trí → nhân viên dựng theo đơn cũ nhất của từng người; duyệt
+   *  một đơn của A có thể đẩy A xuống dưới B, thẻ dưới con trỏ thành của B và
+   *  bấm tiếp là duyệt nhầm. Nên nhớ thứ hạng lần đầu thấy mỗi nhóm (theo
+   *  FCFS) và dùng lại cho các lần dựng sau; nhóm mới xếp cuối. Thứ hạng chỉ
+   *  reset khi tải lại trang. */
+  const thuTuNhomRef = useRef<Map<string, number>>(new Map());
+  const giuThuTuNhomOnDinh = <T,>(
+    groups: Record<string, Record<string, Record<string, T>>>,
+    scope: string,
+  ) => {
+    const rankMap = thuTuNhomRef.current;
+    const rank = (key: string) => {
+      if (!rankMap.has(key)) rankMap.set(key, rankMap.size);
+      return rankMap.get(key)!;
+    };
+    const result: Record<string, Record<string, Record<string, T>>> = {};
+    Object.entries(groups).forEach(([dept, posGroups]) => {
+      const posKeys = Object.keys(posGroups);
+      posKeys.forEach((pos) => rank(`${scope}|${dept}|${pos}`));
+      const sortedPos: Record<string, Record<string, T>> = {};
+      posKeys
+        .sort((a, b) => rank(`${scope}|${dept}|${a}`) - rank(`${scope}|${dept}|${b}`))
+        .forEach((pos) => {
+          const empKeys = Object.keys(posGroups[pos]);
+          empKeys.forEach((emp) => rank(`${scope}|${dept}|${pos}|${emp}`));
+          const sortedEmp: Record<string, T> = {};
+          empKeys
+            .sort((a, b) => rank(`${scope}|${dept}|${pos}|${a}`) - rank(`${scope}|${dept}|${pos}|${b}`))
+            .forEach((emp) => { sortedEmp[emp] = posGroups[pos][emp]; });
+          sortedPos[pos] = sortedEmp;
+        });
+      result[dept] = sortedPos;
+    });
+    return result;
+  };
+
   const replaceEmployeeItemsInList = (existing: any[], employeeId: number, incoming: any[]) => {
     const otherEmployees = (existing || []).filter(
       (entry) => getItemEmployeeId(entry) !== employeeId
@@ -1930,6 +1973,34 @@ const Approvals: React.FC = () => {
   };
 
   // --- Confirm Actions (API Calls) ---
+  /** Báo ngay sau khi server xác nhận duyệt/từ chối: đơn gì, ngày nào, của ai.
+   *  Có ngày bị backend bỏ qua (duyệt/từ chối cả nhóm) thì báo kèm lý do. */
+  const showActionToast = (
+    item: any,
+    isApprove: boolean,
+    skippedDays: { event_date?: string; reason?: string }[] = [],
+  ) => {
+    const who = item?.employee_name || 'nhân viên';
+    let typeLabel = '';
+    try { typeLabel = getRequestTypeLabel(item) || ''; } catch { typeLabel = ''; }
+    const dateKeyStr = getRequestDateKey(item);
+    const dateLabel = dateKeyStr ? ` ngày ${dateKeyStr.split('-').reverse().join('/')}` : '';
+    const verb = isApprove ? 'Đã duyệt' : 'Đã từ chối';
+    let text = `${verb} đơn${typeLabel ? ` ${typeLabel}` : ''}${dateLabel} của ${who}`;
+    let kind: 'success' | 'warning' = 'success';
+    if (skippedDays.length > 0) {
+      kind = 'warning';
+      const days = skippedDays
+        .map((s) => (s.event_date ? s.event_date.split('-').reverse().join('/') : '?'))
+        .join(', ');
+      const reason = skippedDays.find((s) => s.reason)?.reason;
+      text += `. Chưa ${isApprove ? 'duyệt' : 'từ chối'} được ngày ${days}${reason ? `: ${reason}` : ''}`;
+    }
+    if (actionToastTimerRef.current) clearTimeout(actionToastTimerRef.current);
+    setActionToast({ text, kind });
+    actionToastTimerRef.current = setTimeout(() => setActionToast(null), kind === 'warning' ? 9000 : 4000);
+  };
+
   const confirmAction = async () => {
     if (!targetItem) return;
 
@@ -1963,6 +2034,10 @@ const Approvals: React.FC = () => {
           ? targetItem.request_code
           : null;
 
+      // Ngày backend bỏ qua khi duyệt/từ chối cả nhóm (quá hạn, đã chốt công...)
+      // — approve_group/reject_group vẫn trả 200 nếu xử lý được ít nhất 1 ngày.
+      let skippedDays: { event_date?: string; reason?: string }[] = [];
+
       if (isApprove) {
         if (targetItem._isCa2) {
           // Ca 2 nằm ở bảng ShiftRegistrationDay, KHÔNG phải EmployeeEvent nên
@@ -1971,8 +2046,10 @@ const Approvals: React.FC = () => {
         } else if (isWorkFinalization) {
           await workFinalizationApprovalService.approve(targetItem.id, { note });
         } else if (isRegistration || targetItem._itemType === 'OVERTIME') {
-          if (groupCode) await approvalService.approveRegistrationRequestGroup(groupCode, note);
-          else await Promise.all(registrationIds.map(id => approvalService.approveRegistrationRequest(id, note)));
+          if (groupCode) {
+            const res = await approvalService.approveRegistrationRequestGroup(groupCode, note);
+            skippedDays = Array.isArray(res?.skipped) ? res.skipped : [];
+          } else await Promise.all(registrationIds.map(id => approvalService.approveRegistrationRequest(id, note)));
         } else if (isOnlineWork) {
           await approvalService.approveOnlineWorkRequest(targetItem.id, note);
         } else if (targetItem._itemType === 'LEAVE') {
@@ -1986,8 +2063,10 @@ const Approvals: React.FC = () => {
         } else if (isWorkFinalization) {
           await workFinalizationApprovalService.reject(targetItem.id, { note });
         } else if (isRegistration || targetItem._itemType === 'OVERTIME') {
-          if (groupCode) await approvalService.rejectRegistrationRequestGroup(groupCode, note);
-          else await Promise.all(registrationIds.map(id => approvalService.rejectRegistrationRequest(id, note)));
+          if (groupCode) {
+            const res = await approvalService.rejectRegistrationRequestGroup(groupCode, note);
+            skippedDays = Array.isArray(res?.skipped) ? res.skipped : [];
+          } else await Promise.all(registrationIds.map(id => approvalService.rejectRegistrationRequest(id, note)));
         } else if (isOnlineWork) {
           await approvalService.rejectOnlineWorkRequest(targetItem.id, note);
         } else if (targetItem._itemType === 'LEAVE') {
@@ -2001,6 +2080,7 @@ const Approvals: React.FC = () => {
       const decidedItem = targetItem;
       setTargetItem(null);
       setApprovalNote('');
+      showActionToast(decidedItem, isApprove, skippedDays);
       if (decidedItem._isCa2) {
         // Ca 2 nằm ở nguồn dữ liệu khác nên refreshAffectedEmployeeRequests
         // (chỉ tải lại EmployeeEvent) không cập nhật được — phải tải lại riêng.
@@ -3427,7 +3507,7 @@ const Approvals: React.FC = () => {
       }
     });
 
-    return finalGroups;
+    return giuThuTuNhomOnDinh(finalGroups, activeTab);
   }, [
     activeTab,
     attendanceExplanations, approvedExplanations, rejectedExplanations,
@@ -3445,7 +3525,7 @@ const Approvals: React.FC = () => {
 
   // Gộp items thành cây Department -> Position -> Employee, y hệt logic trong
   // memoizedGroupedRequests ở trên — factor riêng để dùng lại cho việc tách Cấp 1/Cấp 2.
-  const buildDeptPosEmpGroups = (items: any[]) => {
+  const buildDeptPosEmpGroups = (items: any[], scope: string) => {
     const groups: Record<string, Record<string, Record<string, any[]>>> = {};
     items.forEach(item => {
       const itemEmpId = item.employee_id || (typeof item.employee === 'object' ? item.employee?.id : item.employee);
@@ -3463,7 +3543,7 @@ const Approvals: React.FC = () => {
     Object.keys(groups).sort().forEach(dept => {
       if (dept !== 'Đơn của Tôi') finalGroups[dept] = groups[dept];
     });
-    return finalGroups;
+    return giuThuTuNhomOnDinh(finalGroups, scope);
   };
 
   // Đơn QLTT ĐÃ duyệt nhưng HCNS chưa duyệt nốt. Chúng bị ẩn khỏi danh sách
@@ -3482,7 +3562,7 @@ const Approvals: React.FC = () => {
       { keepManagerApproved: true },
     ).filter((item: any) => item.direct_manager_approved && !item._isCa2);
     if (all.length === 0) return null;
-    return { groups: buildDeptPosEmpGroups([...all].sort(soSanhFcfs)), count: all.length };
+    return { groups: buildDeptPosEmpGroups([...all].sort(soSanhFcfs), 'manager-approved'), count: all.length };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     activeTab, isAdmin, isHR,
@@ -3565,8 +3645,8 @@ const Approvals: React.FC = () => {
     if (level1Items.length === 0 || level2Items.length === 0) return null;
 
     return {
-      level1Groups: buildDeptPosEmpGroups(level1Items),
-      level2Groups: buildDeptPosEmpGroups(level2Items),
+      level1Groups: buildDeptPosEmpGroups(level1Items, 'split'),
+      level2Groups: buildDeptPosEmpGroups(level2Items, 'split'),
       level1Count: level1Items.length,
       level2Count: level2Items.length,
     };
@@ -3788,6 +3868,32 @@ const Approvals: React.FC = () => {
           <span className="text-xs font-medium">Đã cập nhật dữ liệu mới</span>
         </div>
       </div>
+
+      {/* Xác nhận duyệt/từ chối thành công — ghi rõ đơn của ai */}
+      {actionToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-32px)] max-w-md"
+        >
+          <div
+            className={`px-4 py-3 rounded-xl shadow-lg flex items-start gap-3 text-sm font-medium text-white ${
+              actionToast.kind === 'warning' ? 'bg-amber-600' : 'bg-emerald-600'
+            }`}
+          >
+            <span aria-hidden="true" className="mt-0.5">{actionToast.kind === 'warning' ? '⚠' : '✓'}</span>
+            <span className="flex-1 whitespace-pre-line">{actionToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setActionToast(null)}
+              className="text-white/80 hover:text-white"
+              aria-label="Đóng"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Header trang — gộp 3 lớp tiêu đề cũ (h1 "Phê duyệt" + đoạn mô tả +
           h2 "Yêu cầu chờ duyệt/Có N yêu cầu") làm 1 cho gọn, theo pattern
