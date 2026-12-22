@@ -54,6 +54,9 @@ urlpatterns = [
     path('hrm/print-attendance-explanations/', hrm_views.print_attendance_explanation_multiple, name='print-attendance-explanation-multiple'),
     # HRM API endpoints
     path('api-hrm/users/token/', user_views.HRMTokenObtainPairView.as_view(), name='hrm-token-obtain'),
+    # Web HRM gia hạn access token ở đây khi gặp 401 (frontend client.ts) — thiếu route này
+    # thì hết hạn access token là bị đẩy ra trang đăng nhập dù refresh token còn hạn.
+    path('api-hrm/users/token/refresh/', TokenRefreshView.as_view(), name='hrm-token-refresh'),
     path('api-hrm/', include('hrm.urls')),
     # HRM Attendance Engine v1 (event-driven rule engine)
     path('api/v1/hrm/', include('hrm.urls_v1')),
