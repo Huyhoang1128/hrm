@@ -10134,12 +10134,15 @@ def _read_three_digits_vn(n: int, full: bool) -> str:
 
 
 def _parse_vnd_amount(value) -> int:
-    """Parse tiền VNĐ về int, chấp nhận chuỗi có dấu chấm/phẩy ngăn cách ("6.000.000")."""
+    """Parse tiền VNĐ về int, chấp nhận chuỗi có dấu chấm/phẩy ngăn cách và đơn vị ("6.000.000 VNĐ").
+    Phần lẻ 1-2 chữ số ở cuối ("13000000.00", "8.000.000,50") là số thập phân → bỏ, không ghép vào phần nguyên."""
+    from decimal import Decimal
     if value is None or value == '':
         return 0
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float, Decimal)):
         return int(value)
-    digits = re.sub(r'[^\d]', '', str(value))
+    text = re.sub(r'[.,]\d{1,2}\s*$', '', re.sub(r'[^\d.,]+$', '', str(value).strip()))
+    digits = re.sub(r'[^\d]', '', text)
     return int(digits) if digits else 0
 
 
@@ -10322,6 +10325,7 @@ class EmployeeContractViewSet(viewsets.ModelViewSet):
 
     def _build_placeholders(self, contract):
         """Trả về dict placeholder mặc định từ thông tin nhân viên và hợp đồng."""
+        from .money_format import format_vnd
         employee = contract.employee
         probation_month1, probation_month2 = self.PROBATION_RATE_MONTHS.get(
             employee.probation_rate, (None, None)
@@ -10383,7 +10387,8 @@ class EmployeeContractViewSet(viewsets.ModelViewSet):
             ),
             '{{ty_le_luong_thang_dau}}': f"{probation_month1}%" if probation_month1 else '',
             '{{ty_le_luong_thang_hai}}': f"{probation_month2}%" if probation_month2 else '',
-            '{{luong_co_ban}}': f"{int(employee.basic_salary):,}" if employee.basic_salary else '',
+            # Dấu chấm hàng nghìn kiểu VN ("13.000.000"); đơn vị "đồng" do mẫu hợp đồng tự ghi.
+            '{{luong_co_ban}}': format_vnd(employee.basic_salary) if employee.basic_salary else '',
             '{{luong_co_ban_bang_chu}}': _amount_to_vietnamese_words(employee.basic_salary),
             '{{loai_hop_dong}}': contract.get_contract_type_display(),
             '{{loai_hop_dong_nv}}': employee.contract_type or '',
