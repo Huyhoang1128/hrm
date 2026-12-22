@@ -245,3 +245,82 @@ class RejectGroupTests(SimpleTestCase):
             response = view.reject_group(request)
 
         self.assertEqual(response.status_code, 403)
+
+
+def _first_half_locked(year, month, day=None, period=None, employee=None):
+    """Giả lập check_finalization_lock() thật khi NỬA ĐẦU tháng đang khoá:
+    không truyền ngày -> coi cả tháng khoá (đúng hành vi thật khi day/period
+    đều None); có ngày -> chỉ khoá 1–15."""
+    from rest_framework.response import Response
+    if day is not None and day > 15:
+        return False, None, None
+    return True, None, Response({
+        "error": "FINALIZATION_LOCKED",
+        "message": f"Tháng {month}/{year} — Nửa đầu (1-15) đã đóng chốt công. "
+                   f"Không thể thực hiện thao tác cho khoảng ngày này. "
+                   f"Vui lòng liên hệ HCNS để biết chi tiết.",
+    }, status=423)
+
+
+class ApproveGroupFinalizationLockPerDayTests(SimpleTestCase):
+    """Khoá chốt công nửa đầu tháng xong, QLTT duyệt đơn Nghỉ không phép ở nửa sau
+    vẫn phải được — khoá xét theo ngày của từng đơn trong nhóm, không cả tháng."""
+
+    def _run(self, events, manager):
+        view = _setup_view(events)
+        user = MagicMock(is_staff=False, is_superuser=False)
+        user.employee = MagicMock(is_hr=False)
+        request = _request(user, {"request_code": "KP-LOCK"})
+        with patch("hrm.finalization_lock_mixin.check_finalization_lock", side_effect=_first_half_locked) as lock, \
+             patch("hrm.models._has_approve_permission", return_value=False), \
+             patch.object(view, "_get_approver", return_value=manager), \
+             patch("hrm.registration_views._is_hr", return_value=False), \
+             patch("hrm.registration_views._has_approve_permission", return_value=False), \
+             patch("hrm.registration_views.is_senior_manager", return_value=False), \
+             patch("hrm.registration_views._off_duty_approval_block_reason", return_value=None), \
+             patch("hrm.registration_views._check_approve_deadline", return_value=None), \
+             patch("hrm.registration_views.apply_shift_change_effect", return_value=None):
+            return view.approve_group(request), lock
+
+    def _people(self):
+        manager = MagicMock(id=2, full_name="Quản lý", manager=None, position=None)
+        owner = MagicMock(id=1, full_name="Chủ đơn", manager=manager, position=None)
+        return manager, owner
+
+    def test_second_half_day_approvable_while_first_half_locked(self):
+        manager, owner = self._people()
+        ev = _fake_event(owner, {"status": "PENDING", "request_code": "KP-LOCK",
+                                 "expected_status": "HALF_DAY", "half_day_period": "MORNING"},
+                         date(2026, 10, 20))
+        response, lock = self._run([ev], manager)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["approved_dates"], ["2026-10-20"])
+        self.assertTrue(ev.data["direct_manager_approved"])
+        # Xét đúng ngày + nhân viên (để cả ngoại lệ khoá/mở riêng theo NV có tác dụng)
+        lock.assert_called_once_with(2026, 10, day=20, period=None, employee=owner)
+
+    def test_group_across_halves_skips_only_locked_days(self):
+        manager, owner = self._people()
+        locked_ev = _fake_event(owner, {"status": "PENDING", "request_code": "KP-LOCK"}, date(2026, 10, 15))
+        open_ev = _fake_event(owner, {"status": "PENDING", "request_code": "KP-LOCK"}, date(2026, 10, 16))
+        response, _ = self._run([locked_ev, open_ev], manager)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["approved_dates"], ["2026-10-16"])
+        self.assertEqual(response.data["skipped"][0]["event_date"], "2026-10-15")
+        self.assertIn("đã đóng chốt công", response.data["skipped"][0]["reason"])
+        self.assertNotIn("direct_manager_approved", locked_ev.data)
+
+    def test_all_days_locked_still_returns_423(self):
+        manager, owner = self._people()
+        events = [
+            _fake_event(owner, {"status": "PENDING", "request_code": "KP-LOCK"}, date(2026, 10, 14)),
+            _fake_event(owner, {"status": "PENDING", "request_code": "KP-LOCK"}, date(2026, 10, 15)),
+        ]
+        response, _ = self._run(events, manager)
+
+        self.assertEqual(response.status_code, 423)
+        self.assertEqual(response.data["error"], "FINALIZATION_LOCKED")
+        for ev in events:
+            self.assertNotIn("direct_manager_approved", ev.data)

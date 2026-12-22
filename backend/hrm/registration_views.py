@@ -1141,13 +1141,28 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         if not events:
             return Response({"error": "Không tìm thấy đơn"}, status=status.HTTP_404_NOT_FOUND)
 
+        # Khoá chốt công xét theo NỬA THÁNG của TỪNG ngày trong nhóm (truyền day +
+        # employee): chỉ truyền năm/tháng thì 1 nửa tháng đã khoá chặn luôn cả
+        # tháng. Ngày thuộc nửa đang khoá thì bỏ qua kèm lý do; chỉ trả 423 khi cả
+        # nhóm đều khoá.
+        locked_reasons, first_lock_resp = {}, None
+        for event in events:
+            if not event.event_date:
+                continue
+            lock_resp = self.assert_not_locked(
+                event.event_date.year, event.event_date.month, request,
+                allow_admin=True, allow_hr=True,
+                day=event.event_date.day, employee=event.employee,
+            )
+            if lock_resp:
+                locked_reasons[event.id] = (lock_resp.data or {}).get("message") or "Đã đóng chốt công."
+                first_lock_resp = first_lock_resp or lock_resp
+        if first_lock_resp and len(locked_reasons) == len(events):
+            return first_lock_resp
+
         # Mọi bản ghi trong nhóm cùng 1 employee (chỉ khác event_date) nên
         # quyền hạn tính 1 lần trên bản ghi đầu tiên là đủ — giống cancel_group().
         first_event = events[0]
-        if first_event.event_date:
-            lock_resp = self.assert_not_locked(first_event.event_date.year, first_event.event_date.month, request, allow_admin=True, allow_hr=True)
-            if lock_resp:
-                return lock_resp
 
         approval_note = request.data.get("approval_note", request.data.get("note", ""))
         approver = self._get_approver(request)
@@ -1168,6 +1183,10 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         approved_dates, skipped = [], []
 
         for event in events:
+            if event.id in locked_reasons:
+                skipped.append({"event_date": event.event_date.isoformat(), "reason": locked_reasons[event.id]})
+                continue
+
             off_duty_block_reason = _off_duty_approval_block_reason(event)
             if off_duty_block_reason:
                 skipped.append({"event_date": event.event_date.isoformat(), "reason": off_duty_block_reason})
