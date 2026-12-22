@@ -514,6 +514,11 @@ class ExplanationEventCreateSerializer(drf_serializers.Serializer):
             raise drf_serializers.ValidationError(f'Employee with ID {value} does not exist')
         return value
 
+    def validate_status(self, value):
+        # Đơn mới chỉ ở Nháp / Chờ duyệt — không nhận "APPROVED" từ client.
+        from .models import validate_create_request_status
+        return validate_create_request_status(value)
+
     def validate(self, data):
         explanation_type = data.get('explanation_type')
         attendance_date = data.get('attendance_date')
@@ -990,6 +995,12 @@ class AttendanceExplanationViewSet(BulkRejectMixin, FinalizationLockMixin, views
         return Response([serialize_explanation_event(e, batch_results) for e in qs])
 
     def create(self, request):
+        # --- Tạo hộ: chỉ cho chính mình / cấp dưới / HCNS-Admin (hrm/models.py) ---
+        from .models import create_request_for_other_denied
+        denied = create_request_for_other_denied(request, request.data.get('employee_id'))
+        if denied:
+            return Response({'error': denied, 'detail': denied}, status=status.HTTP_403_FORBIDDEN)
+
         # --- Kiểm tra khóa chốt công ---
         # Đơn nghỉ phép tháng (LEAVE) cũng bị khóa như các loại giải trình khác
         # khi HR bấm khóa chốt công cho nửa tháng đó.
@@ -2252,6 +2263,12 @@ class MonthlyLeaveViewSet(AttendanceExplanationViewSet):
         # Đảm bảo explanation_type luôn là LEAVE
         data = request.data.copy()
         data['explanation_type'] = ExplanationType.LEAVE
+
+        # --- Tạo hộ: chỉ cho chính mình / cấp dưới / HCNS-Admin (hrm/models.py) ---
+        from .models import create_request_for_other_denied
+        denied = create_request_for_other_denied(request, data.get('employee_id'))
+        if denied:
+            return Response({'error': denied, 'detail': denied}, status=status.HTTP_403_FORBIDDEN)
 
         # --- Kiểm tra khóa chốt công ---
         # Nghỉ phép nhiều ngày (end_date != attendance_date): check khóa cho

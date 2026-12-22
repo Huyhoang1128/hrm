@@ -512,6 +512,12 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         return Response([serialize_registration_event(e) for e in qs])
 
     def create(self, request):
+        # --- Tạo hộ: chỉ cho chính mình / cấp dưới / HCNS-Admin (hrm/models.py) ---
+        from .models import create_request_for_other_denied
+        denied = create_request_for_other_denied(request, request.data.get('employee_id'))
+        if denied:
+            return Response({'error': denied, 'detail': denied}, status=status.HTTP_403_FORBIDDEN)
+
         # --- Kiểm tra khóa chốt công ---
         # Đơn nghỉ không phép nhiều ngày (end_date != attendance_date): kiểm tra khóa
         # cho TỪNG ngày trong khoảng, tránh lọt trường hợp khoảng ngày vắt qua ranh
@@ -1827,6 +1833,12 @@ class OnlineWorkRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewsets.
         return Response([serialize_registration_event(e) for e in qs])
 
     def create(self, request):
+        # --- Tạo hộ: chỉ cho chính mình / cấp dưới / HCNS-Admin (hrm/models.py) ---
+        from .models import create_request_for_other_denied
+        denied = create_request_for_other_denied(request, request.data.get('employee_id'))
+        if denied:
+            return Response({'error': denied, 'detail': denied}, status=status.HTTP_403_FORBIDDEN)
+
         # --- Kiểm tra khóa chốt công ---
         # Đơn Online chỉ lưu NGÀY dưới field 'work_date' (không có 'attendance_date' —
         # trước đây đọc nhầm field này nên khối check này chưa từng thực sự chạy).
