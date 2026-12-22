@@ -124,6 +124,7 @@ class CreateDeadlineUsesLeaveStyleDeadlineTests(SimpleTestCase):
         request.user.is_superuser = False
 
         with patch("hrm.registration_serializers.Employee") as mock_employee_cls, \
+             patch("hrm.registration_serializers._assert_no_overlapping_unauthorized_absence"), \
              patch("hrm.registration_serializers._is_hr", return_value=False), \
              patch("hrm.deadline_utils.is_locked_effective", return_value=True), \
              patch("hrm.deadline_utils.in_backlog_grace_period", return_value=False), \
@@ -182,6 +183,7 @@ class CreateDeadlineUsesLeaveStyleDeadlineTests(SimpleTestCase):
         data = _unauth_absence_data(attendance_date=dt.date(2026, 9, 25))
 
         with patch("hrm.registration_serializers.Employee") as mock_employee_cls, \
+             patch("hrm.registration_serializers._assert_no_overlapping_unauthorized_absence"), \
              patch("hrm.registration_serializers._is_hr", return_value=False), \
              patch("hrm.deadline_utils.is_locked_effective", return_value=True), \
              patch("hrm.deadline_utils.in_backlog_grace_period", return_value=False), \
