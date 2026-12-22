@@ -1,6 +1,7 @@
 from datetime import date
 
 from employee.models import Employee
+from employee.status_rules import left_without_end_date
 
 
 def is_employee_active_on_date(employee: Employee, target_date: date) -> bool:
@@ -19,7 +20,12 @@ def is_holiday_creditable(employee: Employee, holiday_date: date) -> bool:
     nghỉ từ 01/09 thì end_date = 01/09), nên lễ rơi đúng ngày đó là lễ SAU
     khi đã nghỉ việc — không được cộng công lễ (yêu cầu 2026-10-03, cả 3
     tenant). Chỉ áp cho công lễ; công đi làm thực tế ngày end_date vẫn tính
-    như cũ."""
+    như cũ.
+
+    Nhân viên "Đã nghỉ" mà chưa có end_date: không cộng công lễ ngày nào — không biết nghỉ từ
+    khi nào nên không được coi như vẫn đang làm. Điền Ngày nghỉ việc thì quay về quy tắc theo ngày."""
+    if left_without_end_date(employee):
+        return False
     if not is_employee_active_on_date(employee, holiday_date):
         return False
     return not (employee.end_date and holiday_date == employee.end_date)

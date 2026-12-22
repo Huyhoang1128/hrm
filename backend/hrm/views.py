@@ -1065,16 +1065,26 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         employee = self.get_object()
         employee.employment_status = 'ACTIVE'
         employee.is_active = True
+        employee._changed_by = request.user  # ghi người thao tác vào lịch sử trạng thái
         employee.save()
         return Response({'success': True, 'message': f'Đã kích hoạt nhân viên {employee.full_name}'})
 
     @action(detail=True, methods=['post'])
     def deactivate(self, request, pk=None):
         from django.db import transaction
+        from employee.status_rules import DEACTIVATE_NEEDS_END_DATE_MESSAGE, end_date_missing
         employee = self.get_object()
+        # Vô hiệu hoá = chuyển "Đã nghỉ" → bắt buộc đã có Ngày nghỉ việc (employee/status_rules.py).
+        if end_date_missing('INACTIVE', employee.end_date):
+            return Response(
+                {'success': False, 'message': DEACTIVATE_NEEDS_END_DATE_MESSAGE,
+                 'end_date': [DEACTIVATE_NEEDS_END_DATE_MESSAGE]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         with transaction.atomic():
             employee.employment_status = 'INACTIVE'
             employee.is_active = False
+            employee._changed_by = request.user  # ghi người thao tác vào lịch sử trạng thái
             employee.save()
             # Đồng bộ với EmployeeSerializer.update(): khi nhân viên bị vô hiệu hoá,
             # mọi hợp đồng chưa hết hiệu lực phải chuyển CANCELLED — nếu không, Bulk

@@ -269,7 +269,24 @@ class PositionSerializer(serializers.ModelSerializer):
         return attrs
 
 
+def _require_end_date_for_left_status(attrs, instance=None):
+    """Trạng thái "Đã nghỉ" phải có Ngày nghỉ việc (employee/status_rules.py). Chỉ kiểm khi request
+    đụng tới trạng thái hoặc ngày nghỉ việc — sửa field khác của hồ sơ cũ vẫn lưu được."""
+    from employee.status_rules import END_DATE_REQUIRED_MESSAGE, end_date_missing
+    if 'employment_status' not in attrs and 'end_date' not in attrs:
+        return
+    status = attrs.get('employment_status', getattr(instance, 'employment_status', None))
+    end_date = attrs['end_date'] if 'end_date' in attrs else getattr(instance, 'end_date', None)
+    if end_date_missing(status, end_date):
+        raise serializers.ValidationError({'end_date': END_DATE_REQUIRED_MESSAGE})
+
+
 class EmployeeSerializer(serializers.ModelSerializer):
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        _require_end_date_for_left_status(attrs, self.instance)
+        return attrs
+
     def validate_rank(self, value):
         # Cấp bậc lưu mã (employee.models.RANK_CHOICES); web / client cũ gửi nhãn vẫn nhận.
         return normalize_rank(value)
@@ -798,7 +815,9 @@ class EmployeeCreateSerializer(serializers.ModelSerializer):
                 django_validate_password(password, probe)
             except DjangoValidationError as e:
                 raise serializers.ValidationError({'password': list(e.messages)})
-        return super().validate(attrs)
+        attrs = super().validate(attrs)
+        _require_end_date_for_left_status(attrs, self.instance)
+        return attrs
 
     def create(self, validated_data):
         """

@@ -20,6 +20,7 @@ from .models import (
     WORK_LOCATION, normalize_rank,
 )
 from hrm.models import EmployeeContract
+from .status_rules import END_DATE_REQUIRED_MESSAGE, end_date_missing
 
 logger = logging.getLogger(__name__)
 
@@ -778,6 +779,15 @@ class EmployeeImportSerializer(serializers.Serializer):
                 _warn_skip_field(field_name, exc)
                 return False
 
+        # Dòng đặt trạng thái "Đã nghỉ" phải có Ngày nghỉ việc (trong file hoặc đã có trên hồ sơ) —
+        # employee/status_rules.py. Kiểm TRƯỚC khi ghi gì vào DB.
+        status_in_file = parsed.get("employment_status")
+        if status_in_file:
+            existing = emp_cache.get(employee_id)
+            end_date = parsed.get("end_date") or (existing.end_date if existing else None)
+            if end_date_missing(status_in_file, end_date):
+                raise ValueError(END_DATE_REQUIRED_MESSAGE)
+
         # Resolve FK
         department = None
         dept_code = parsed.pop("_department_code", None)
@@ -856,8 +866,12 @@ class EmployeeImportSerializer(serializers.Serializer):
 
         existing_emp = emp_cache.get(employee_id)
         new_emp = None
+        # Người import — ghi vào lịch sử trạng thái khi dòng đổi trạng thái làm việc.
+        actor = getattr(self.context.get("request"), "user", None)
+        actor = actor if getattr(actor, "is_authenticated", False) else None
 
         if existing_emp:
+            existing_emp._changed_by = actor
             # Cập nhật nhân viên đã có — chỉ ghi đè trường có data trong file
             for field, value in parsed.items():
                 if field != "employee_id" and value not in (None, "", []):
@@ -890,12 +904,14 @@ class EmployeeImportSerializer(serializers.Serializer):
                     email=parsed.get("personal_email") or "",
                 )
 
-            new_emp = Employee.objects.create(
+            new_emp = Employee(
                 employee_id=employee_id,
                 user=user,
                 full_name=parsed.get("full_name") or employee_id,
                 gender=parsed.get("gender") or "M",
             )
+            new_emp._changed_by = actor
+            new_emp.save()
 
             for field, value in parsed.items():
                 if field in {"employee_id", "full_name", "gender"}:

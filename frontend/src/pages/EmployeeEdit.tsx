@@ -27,6 +27,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { buildContractWarnings } from '../utils/contractWarnings';
 import { useHrChoices, pickChoices } from '../utils/hrChoices';
+import { apiErrorMessage } from '../services/employeeChange.service';
 
 // ============================================
 // CONSTANTS
@@ -533,7 +534,12 @@ const EmployeeEdit: React.FC = () => {
       setSuccess('Cập nhật nhân viên thành công!');
       setTimeout(() => navigate(`/dashboard/employees/${id}`), 1500);
     } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Lỗi khi cập nhật nhân viên');
+      // Lỗi validate (400) dạng {end_date: [...]} — vd "Đã nghỉ" bắt buộc Ngày nghỉ việc — hiện đúng câu backend trả.
+      setError(
+        err.response?.data?.message
+        || (err.response?.status === 400 ? apiErrorMessage(err, '') : '')
+        || err.message || 'Lỗi khi cập nhật nhân viên'
+      );
     } finally {
       setLoading(false);
     }

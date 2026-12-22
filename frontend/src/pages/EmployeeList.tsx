@@ -478,7 +478,7 @@ const EmployeeList: React.FC = () => {
       fetchEmployees(searchTerm, statusFilter, departmentFilter, currentPage, itemsPerPage, contractTypeFilter);
       fetchStats(); // Refresh stats
     } catch (err: any) {
-      alert('Vô hiệu hóa thất bại: ' + (err.message || 'Lỗi không xác định'));
+      alert('Vô hiệu hóa thất bại: ' + (err.response?.data?.message || err.message || 'Lỗi không xác định'));
     }
   };
   const handleExport = async () => {
