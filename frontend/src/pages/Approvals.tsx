@@ -1210,6 +1210,20 @@ const Approvals: React.FC = () => {
     );
   };
 
+  /** Đơn ca 2 quá hạn duyệt mà chưa được mở khoá — báo ngay trong hàng chờ
+   *  thay vì chỉ lặng lẽ ẩn nút duyệt. */
+  const renderCa2OverdueBadge = (item: any) => {
+    if (!item?._isCa2 || item.status !== 'PENDING' || !item.is_past_deadline || item.da_mo_khoa) return null;
+    return (
+      <span
+        title="Đơn ca 2 quá hạn duyệt (phải duyệt trước 0h ngày áp dụng). Cần HCNS cấp mở khoá đặc biệt loại CA2 thì mới duyệt được."
+        className="inline-flex items-center rounded-md bg-red-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-red-700 shrink-0"
+      >
+        Quá hạn duyệt
+      </span>
+    );
+  };
+
   /**
    * Render badge hiển thị thống kê quota/số lần duyệt của nhân viên trong tháng
    */
@@ -1503,9 +1517,13 @@ const Approvals: React.FC = () => {
 
     // Ca 2: danh sách trả về từ pending-ca2-approvals ĐÃ được backend giới hạn
     // đúng người có quyền duyệt (QLTT của chính nhân viên đó, hoặc Admin/HR),
-    // và API duyệt cũng kiểm tra lại lần nữa — nên ở đây chỉ cần xét còn chờ
-    // duyệt và chưa quá hạn (Ca 2 phải duyệt trước 0h ngày áp dụng).
-    if (request._isCa2) return request.status === 'PENDING' && !request.is_past_deadline;
+    // và API duyệt cũng kiểm tra lại lần nữa. Có cờ co_the_duyet thì tin backend
+    // (quá hạn nhưng HCNS đã mở khoá CA2 vẫn duyệt được); không có thì xét còn
+    // chờ duyệt và chưa quá hạn (Ca 2 phải duyệt trước 0h ngày áp dụng).
+    if (request._isCa2) {
+      if (typeof request.co_the_duyet === 'boolean') return request.co_the_duyet;
+      return request.status === 'PENDING' && !request.is_past_deadline;
+    }
 
     const isOnlineWork = request._itemType === 'ONLINE_WORK';
     const isRegistration = request._itemType === 'REGISTRATION' || request._itemType === 'OVERTIME';
@@ -4683,6 +4701,7 @@ const Approvals: React.FC = () => {
                                                             {renderLeavePayCategoryBadge(item)}
                                                             <div className="text-sm font-medium text-gray-900">{getRequestTypeLabel(item)}</div>
                                                             <DeadlineExceptionBadge grants={getDeadlineExceptionFlags(item)} />
+                                                            {renderCa2OverdueBadge(item)}
                                                           </div>
                                                           <div className="text-xs text-gray-400 italic line-clamp-1 max-w-[200px]">{cleanReasonText(item.reason || item.work_plan || '', getRequestTypeLabel(item))}</div>
                                                         </div>
@@ -4853,6 +4872,7 @@ const Approvals: React.FC = () => {
                                                       </h3>
                                                       <div className="shrink-0 flex items-center gap-1">
                                                         <DeadlineExceptionBadge grants={getDeadlineExceptionFlags(item)} />
+                                                        {renderCa2OverdueBadge(item)}
                                                         {getStatusBadge(item, true)}
                                                       </div>
                                                     </div>
