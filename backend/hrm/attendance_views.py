@@ -583,6 +583,11 @@ class MonthlySummaryView(APIView):
 
     def get(self, request, employee_id, year, month):
         employee = get_object_or_404(Employee, pk=employee_id)
+        # Cùng quy tắc với lịch chấm công (AttendanceCalendarView): chính mình, quản lý,
+        # trưởng phòng, HCNS/Admin.
+        from .models import can_view_employee_attendance
+        if not can_view_employee_attendance(request.user, _get_employee(request), employee):
+            return _err("Bạn không có quyền xem chấm công của nhân viên này.", status.HTTP_403_FORBIDDEN)
 
         engine  = HRMAttendanceEngine()
         try:
@@ -743,6 +748,21 @@ class AttendanceEventLogListView(APIView):
         version_code = request.query_params.get("version_code")
         page         = int(request.query_params.get("page", 1))
         page_size    = min(int(request.query_params.get("page_size", 50)), 200)
+
+        # HCNS/Admin: mọi người. Người khác: chỉ nhân viên mình được xem chấm công
+        # (can_view_employee_attendance); không truyền employee_id = chính mình.
+        from .models import _is_hr_or_admin_broad, can_view_employee_attendance
+        viewer = _get_employee(request)
+        if not _is_hr_or_admin_broad(request.user, viewer):
+            if viewer is None:
+                return _err("Không tìm thấy thông tin nhân viên", status.HTTP_403_FORBIDDEN)
+            if employee_id:
+                target = (Employee.objects.select_related("department").filter(pk=employee_id).first()
+                          if str(employee_id).isdigit() else None)
+                if not can_view_employee_attendance(request.user, viewer, target):
+                    return _err("Bạn không có quyền xem chấm công của nhân viên này.", status.HTTP_403_FORBIDDEN)
+            else:
+                employee_id = viewer.id
 
         if employee_id:
             qs = qs.filter(employee_id=employee_id)

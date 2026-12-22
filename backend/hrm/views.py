@@ -979,7 +979,8 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         } for log in logs]
         return Response({'count': len(results), 'results': results})
 
-    @action(detail=False, methods=['get'])
+    # Chỉ HCNS / Admin (trang "Nhân viên HCNS" — vai ADMIN/HR mới vào được).
+    @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated, IsAdminOrHR])
     def hr_employees(self, request):
         """
         Get list of HR employees
@@ -2494,6 +2495,22 @@ class DashboardAPIView(APIView):
     """
     permission_classes = [IsAuthenticated]
 
+    DASHBOARD_FLAGS = (
+        'can_view_dashboard_overview', 'can_view_dashboard_employee', 'can_view_dashboard_recruitment',
+        'can_view_dashboard_insurance', 'can_view_dashboard_asset',
+    )
+
+    def _can_view_dashboard(self, user):
+        """HCNS (is_hr) hoặc có ít nhất 1 cờ can_view_dashboard_* — đúng điều kiện web cho vào /dashboard."""
+        emp = Employee.objects.filter(user=user).first()
+        if emp is None:
+            return False
+        if emp.is_hr:
+            return True
+        from .models import EmployeePermission as _EmployeePermission
+        perm = _EmployeePermission.objects.filter(employee=emp).first()
+        return bool(perm and any(getattr(perm, f, False) for f in self.DASHBOARD_FLAGS))
+
     def _parse_date_param(self, value, field_name):
         if not value:
             return None
@@ -3298,6 +3315,13 @@ class DashboardAPIView(APIView):
             is_admin = get_user_role(request.user) == 'admin'
         except Exception:
             is_admin = bool(getattr(request.user, 'is_superuser', False) or getattr(request.user, 'is_staff', False))
+
+        # Số liệu nhân sự toàn công ty (sĩ số, nghỉ việc, người mới, BHXH, tài sản…): chỉ
+        # Admin, HCNS (is_hr) hoặc người có cờ can_view_dashboard_* — web chỉ gọi API này
+        # ở trang /dashboard với cùng điều kiện. Quỹ lương cơ bản vẫn chỉ Admin như cũ.
+        if not is_admin and not self._can_view_dashboard(request.user):
+            return Response({'detail': 'Bạn không có quyền xem Dashboard nhân sự.'},
+                            status=status.HTTP_403_FORBIDDEN)
 
         today = timezone.now().date()
         suspended_statuses = list(TEMPORARILY_OFF_STATUSES)
@@ -7595,7 +7619,39 @@ class EmployeePermissionViewSet(viewsets.ModelViewSet):
     ]
     
     ordering = ['employee__employee_id']
-    
+
+    # Người có quyền ĐẦY ĐỦ theo StaffReadOnlyPermission (Admin, HCNS is_hr, chức vụ /
+    # phòng có "HR") đọc được bảng quyền cả công ty; người khác chỉ thấy bản ghi của
+    # CHÍNH MÌNH (my_permissions / permission_summary vốn chỉ của mình), stats chỉ
+    # HCNS / Admin. Trang Phân quyền ở web chỉ vai ADMIN/HR vào được.
+    OWN_ONLY_DETAIL_ACTIONS = ('employee_permissions', 'check_permissions')
+
+    def _can_read_all(self):
+        user = self.request.user
+        from users.utils import get_user_role
+        if get_user_role(user) in ('admin', 'hr'):
+            return True
+        emp = getattr(user, 'employee', None)
+        if emp is None:
+            return False
+        title = (emp.position.title or '').upper() if emp.position else ''
+        dept = (emp.department.name or '').upper() if emp.department else ''
+        return 'HR' in title or 'HR' in dept
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if self._can_read_all():
+            return
+        from rest_framework.exceptions import PermissionDenied
+        if self.action == 'stats':
+            raise PermissionDenied('Chỉ HCNS / Admin được xem thống kê phân quyền.')
+        if self.action in self.OWN_ONLY_DETAIL_ACTIONS:
+            raw = request.query_params.get('employee_id') or (
+                request.data.get('employee_id') if hasattr(request.data, 'get') else None)
+            own = getattr(getattr(request.user, 'employee', None), 'id', None)
+            if raw not in (None, '') and str(raw).strip() != str(own):
+                raise PermissionDenied('Bạn chỉ được xem quyền của chính mình.')
+
     def get_serializer_class(self):
         """
         Return appropriate serializer class based on action
@@ -7609,7 +7665,10 @@ class EmployeePermissionViewSet(viewsets.ModelViewSet):
         Optionally filter by employee_id, department_id, or permission type
         """
         queryset = super().get_queryset()
-        
+        if not self._can_read_all():
+            user_id = getattr(self.request.user, 'pk', None)
+            queryset = queryset.filter(employee__user_id=user_id) if user_id else queryset.none()
+
         # Filter by employee_id
         employee_id = self.request.query_params.get('employee_id')
         if employee_id:
@@ -10189,10 +10248,31 @@ class EmployeeContractViewSet(viewsets.ModelViewSet):
             return company_unit.contract_unit_code
         return company_unit.code
 
+    # Hợp đồng chứa lương, CCCD… — HCNS (is_hr) / Admin: mọi hợp đồng, mọi thao tác.
+    # Người khác chỉ ĐỌC hợp đồng của CHÍNH MÌNH (danh sách, chi tiết, tải file, xem
+    # placeholder, my-contracts, expiring-alert); tạo / sửa / xoá / ký / tái ký và các
+    # danh sách toàn công ty (renewal-candidates, expiring_soon) chỉ HCNS / Admin.
+    OWN_READ_ACTIONS = frozenset({
+        'list', 'retrieve', 'download_file', 'get_placeholders', 'my_contracts', 'expiring_alert',
+    })
+
+    def _contract_full_access(self):
+        from users.utils import get_user_role
+        return get_user_role(self.request.user) in ('admin', 'hr')
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if self.action not in self.OWN_READ_ACTIONS and not self._contract_full_access():
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Chỉ HCNS / Admin được thao tác hợp đồng nhân viên.')
+
     def get_queryset(self):
         qs = EmployeeContract.objects.select_related(
             'employee', 'template', 'onboarding_process', 'created_by', 'company_unit'
         )
+        if not self._contract_full_access():
+            user_id = getattr(self.request.user, 'pk', None)
+            qs = qs.filter(employee__user_id=user_id) if user_id else qs.none()
         onboarding_id = self.request.query_params.get('onboarding_id')
         if onboarding_id:
             qs = qs.filter(onboarding_process_id=onboarding_id)
