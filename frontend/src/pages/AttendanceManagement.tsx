@@ -526,7 +526,18 @@ const AttendanceManagement: React.FC = () => {
       // late_minutes/early_leave_minutes thực tế.
       if (reason.id === 'late_minutes') return (detail?.late_minutes || 0) > 0;
       if (reason.id === 'early_leave_minutes') return (detail?.early_leave_minutes || 0) > 0;
-      if (reason.id === 'incomplete_attendance') return isIncomplete || detail?.status === 'ABSENT';
+      if (reason.id === 'incomplete_attendance') {
+        // Duyệt đơn công tác NỬA NGÀY xoá trạng thái quên chấm công của cả ngày
+        // (engine không tách buổi) — vẫn phải cho giải trình quên chấm công buổi
+        // còn lại khi ngày chưa đủ công, nếu không NV mất công buổi đó.
+        const hasHalfDayBusinessTrip = registrations.some((r: any) => {
+          const st = r.status?.toUpperCase();
+          if (r.event_type?.toUpperCase() !== 'EXPLANATION' || (st !== 'APPROVED' && st !== 'PENDING')) return false;
+          const rData = r.data || r;
+          return rData?.explanation_type?.toUpperCase() === 'BUSINESS_TRIP' && rData?.expected_status === 'HALF_DAY';
+        });
+        return isIncomplete || detail?.status === 'ABSENT' || (hasHalfDayBusinessTrip && detail?.status !== 'PRESENT');
+      }
       if (reason.id === 'machine_error') return isIncomplete || detail?.status === 'ABSENT';
       if (reason.id === 'first_day') return !detail || detail.status === 'ABSENT' || detail?.status === 'INCOMPLETE_ATTENDANCE';
       if (reason.id === 'business_trip') {
