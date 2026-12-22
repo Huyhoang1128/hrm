@@ -813,9 +813,13 @@ class EmployeeState:
         # (xem EVENT_RULE_CATEGORY_MAP ở constant.py) nên sort không đổi vị
         # trí tương đối của bất kỳ rule nào khác cho event loại attendance.
         _SHIFT_ORDER = {"SHIFT_RULE_MORNING": 0, "SHIFT_RULE_AFTERNOON": 1}
+        _SHIFT_SESSION = {"SHIFT_RULE_MORNING": "MORNING", "SHIFT_RULE_AFTERNOON": "AFTERNOON"}
         if event.event_type == "attendance":
             effective_rules = sorted(effective_rules, key=lambda r: _SHIFT_ORDER.get(r.get("rule_type"), 2))
 
+        # Buổi có lỗi đi muộn/về sớm của event này — đơn công tác nửa ngày cho buổi KHÁC vẫn
+        # được cộng công (_evaluate_explanation_approval_rule).
+        violation_sessions = []
         for rule in effective_rules:
             # Bỏ qua nếu rule không liên quan đến event này
             if not self._match_rule_for_event(event, rule):
@@ -844,6 +848,8 @@ class EmployeeState:
                 "rule_name": rule.get("rule_name"),
                 "rule_type": rule_type,
             })
+            if effects.get("di_muon_ve_som", 0) > 0 and rule_type in _SHIFT_SESSION:
+                violation_sessions.append(_SHIFT_SESSION[rule_type])
 
         # --- Trực tối tự động: ngày làm ca có cờ counts_as_night_duty ---
         # (yêu cầu 2026-10-03: làm "Ca kinh doanh" 13-21 thì được tính 1 buổi trực
@@ -959,6 +965,7 @@ class EmployeeState:
 
             # Rules nào đã được áp dụng
             "rules_applied": applied_rules,
+            "violation_sessions": violation_sessions,
 
             # Trạng thái trước / sau khi xử lý event này
             "state_before": state_before,
@@ -1917,6 +1924,15 @@ class EmployeeState:
                 self._quota_rules_cache = {'mode': 'COMBINED'}
         return self._quota_rules_cache
 
+    def _day_violation_sessions(self, event_date: str) -> set:
+        """Các buổi (MORNING / AFTERNOON) có lỗi đi muộn/về sớm của 1 ngày trong calendar_result."""
+        return {
+            session
+            for entry in self.calendar_result
+            if entry.get("date") == event_date
+            for session in entry.get("violation_sessions") or ()
+        }
+
     def _count_day_violations(self, event_date: str):
         """(số lỗi muộn/sớm, số lỗi quên CC) còn lại (net) của 1 ngày trong calendar_result."""
         v = f = 0
@@ -2339,7 +2355,21 @@ class EmployeeState:
                 # trình ra 0.5 công (làm 4.5h, dưới ngưỡng 5.5h) -> needed=max(0, 0.5-0.5)=0,
                 # cả ngày chỉ còn 0.5 công thay vì đúng ra 1.0 (NV80023, 03/9/2026).
                 is_partial_credit_type = is_half_day_expected or explanation_type in ("INCOMPLETE_ATTENDANCE", "MACHINE_ERROR")
-                if is_additive_half_day_type and is_partial_credit_type and day_violations == 0:
+                # Đơn nửa ngày ghi rõ buổi và lỗi muộn/sớm của ngày nằm ở buổi KHÁC → existing_credit
+                # là công của buổi còn lại, đơn vẫn bù cho buổi của nó (vd muộn 1 phút buổi sáng +
+                # công tác buổi chiều → 1 công, không phải 0.5). Đơn trùng buổi bị lỗi hoặc đơn cũ
+                # không ghi buổi giữ quy tắc cũ.
+                request_period = (event.data.get("half_day_period") or "").upper()
+                violation_sessions = self._day_violation_sessions(event_date) if event_date else set()
+                violation_in_other_session = (
+                    day_violations > 0
+                    and request_period in ("MORNING", "AFTERNOON")
+                    and bool(violation_sessions)
+                    and request_period not in violation_sessions
+                )
+                if is_additive_half_day_type and is_partial_credit_type and (
+                    day_violations == 0 or violation_in_other_session
+                ):
                     needed = max(0.0, min(1.0, existing_credit + target_credit) - existing_credit)
                 else:
                     needed = max(0.0, target_credit - existing_credit)
@@ -2989,6 +3019,9 @@ class EmployeeState:
                         event_data['explanation_type'] = ref_data.get('explanation_type', '')
                     if not event_data.get('expected_status'):
                         event_data['expected_status'] = ref_data.get('expected_status', '')
+                    # Bản duyệt không chép buổi của đơn nửa ngày (taodon_views._create_approval_event)
+                    if not event_data.get('half_day_period'):
+                        event_data['half_day_period'] = ref_data.get('half_day_period', '')
 
             # Nhân viên thử việc (PROBATION) không tính công từ đơn nghỉ phép
             if (
