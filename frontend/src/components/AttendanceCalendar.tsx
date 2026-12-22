@@ -609,6 +609,20 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
 
   // Helper: Get badge style for a day
   const getDayBadgeStyle = (day: AttendanceDay): string => {
+    // ƯU TIÊN CAO NHẤT: Nghỉ không phép (không lương) — màu CHÀM riêng, kể cả
+    // khi đơn đã duyệt. Đặt sau "đơn chờ duyệt"/"đơn đã duyệt" thì gần như không
+    // bao giờ chạy: ngày nghỉ không lương đã duyệt hiện XANH LÁ = "đủ công", sai
+    // nghĩa. Bảng màu ô ngày, kiểm lại trước khi đổi kẻo trùng nghĩa: chàm = nghỉ
+    // không lương · xanh dương = đơn chờ duyệt · xanh lá = đã duyệt/đủ công · tím
+    // = quên chấm công · vàng = đi muộn/về sớm · cam = nửa công · đỏ = vắng · xám
+    // = chưa có dữ liệu.
+    if (day.day_status === 'UNAUTHORIZED_ABSENCE') {
+      // Đơn còn chờ duyệt thì vẫn nhấp nháy như nhánh "đơn chờ duyệt" bên dưới.
+      const pending = day.dayStatusSummary?.has_pending_request;
+      return 'bg-indigo-100 text-indigo-800 ring-1 ring-indigo-500 font-bold'
+        + (pending ? ' animate-pulse' : '');
+    }
+
     // Priority 1: Pending requests should be highly visible
     if (day.dayStatusSummary?.has_pending_request) {
       return 'bg-blue-50 text-blue-600 ring-1 ring-blue-200 animate-pulse font-medium';
@@ -624,23 +638,6 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
     // Priority 2: Approved requests → màu xanh lá
     if (day.dayStatusSummary?.has_approved_explanation || day.dayStatusSummary?.has_approved_registration || day.dayStatusSummary?.has_approved_online_work) {
       return 'bg-green-100 text-green-700 ring-1 ring-green-400 font-medium';
-    }
-
-    // Priority 2.5: Nghỉ không phép — không có shift/attendance data (shifts toàn
-    // EMPTY) nên nếu không chặn ở đây sẽ rơi xuống nhánh allNoData bên dưới, tô
-    // MÀU XÁM giống hệt ngày "Chưa có dữ liệu" thật — dù nhãn chữ (getDayBadgeText)
-    // vẫn hiện đúng "Nghỉ không phép", tạo cảm giác ngày này không có gì đặc biệt.
-    // Cố tình KHÔNG dùng chung màu xanh lá "đã duyệt" ở trên — nghỉ không phép (dù
-    // đã duyệt hay đang chờ) vẫn là 1 trạng thái cần chú ý riêng, không nên trông
-    // "tốt"/hoàn tất giống các đơn đăng ký khác.
-    if (day.day_status === 'UNAUTHORIZED_ABSENCE') {
-      // CHÀM (indigo) — HCNS chọn 2026-10-12 sau khi thấy vàng khó nhìn.
-      // Mọi màu khác trong hàm này đã có chủ: xanh dương = đơn chờ duyệt,
-      // xanh lá = đã duyệt/đủ công, tím = quên chấm công, vàng = đi muộn/về
-      // sớm, cam = nửa công, đỏ = vắng, xám = chưa có dữ liệu. Chàm là màu
-      // duy nhất còn trống trong họ xanh–tím, nên đổi sang màu khác phải
-      // kiểm lại cả danh sách trên kẻo trùng nghĩa.
-      return 'bg-indigo-100 text-indigo-800 ring-1 ring-indigo-500 font-bold';
     }
 
     // Priority 3: Incomplete/Forgot CC (Purple) - More critical than just being late
@@ -777,6 +774,16 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
 
   // Helper: Get info box style based on penalty case
   const getInfoBoxStyle = (day: AttendanceDay): string => {
+    // Nghỉ không phép ĐÃ DUYỆT và cả ngày là ngày nghỉ không phép → tô chàm cả ô,
+    // không chỉ nhãn. Đòi cả hai điều kiện: nghỉ nửa ngày (nửa kia vẫn đi làm)
+    // không bị bôi cả ô; đơn còn chờ duyệt chỉ đổi màu nhãn.
+    const approvedUnpaidLeave = (day.approvedRegistrations || []).some(
+      (r: any) => (r.event_type || '').toUpperCase() === 'UNAUTHORIZED_ABSENCE',
+    );
+    if (approvedUnpaidLeave && day.day_status === 'UNAUTHORIZED_ABSENCE') {
+      return 'bg-indigo-50 border-indigo-300';
+    }
+
     const hasLate = Number(day.engine_context?.late_minutes) > 0;
     const hasEarly = Number(day.engine_context?.early_leave_minutes) > 0;
     const hasPenalty = (day.engine_context?.penalty_amount || 0) > 0;
