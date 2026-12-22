@@ -54,6 +54,20 @@ def _calc_checkin_checkout_diff(check_in_str: str, check_out_str: str) -> int:
 
 
 
+def _fallback_penalty(minutes: int) -> int:
+    """Bảng phạt cứng khi chưa có cấu hình quy định trong DB (không nhân hệ số).
+    -1 = muộn/sớm >= 2 tiếng → trừ 0.5 công thay vì phạt tiền."""
+    if minutes <= 10:
+        return 50_000
+    elif minutes <= 30:
+        return 100_000
+    elif minutes <= 60:
+        return 120_000
+    elif minutes < 120:
+        return 200_000
+    return -1
+
+
 # Giải trình đi muộn chỉ "cứu" được 30 phút đầu tiên; phần muộn vượt quá
 # ngưỡng này vẫn bị phạt theo đúng bậc tương ứng với số phút còn lại
 # (vd: muộn 31 phút, giải trình duyệt -> vẫn tính như muộn 1 phút -> phạt 50k).
@@ -148,6 +162,9 @@ class EmployeeState:
         self.remaining_annual_leave = 0.0
 
         self.calendar_result = []  # Dùng để lưu kết quả chi tiết từng ngày, có thể dùng để hiển thị lịch chấm công
+        # Ngày của event đang xử lý — _calc_penalty tra bảng phạt (AttendancePolicyVersion)
+        # hiệu lực đúng ngày vi phạm, không phải ngày tính lại.
+        self._penalty_date = None
         self._approved_off_duty_dates = set()  # Lưu các ngày đã được duyệt ra trực
         self.position_code = None  # Mã vị trí của nhân viên (e.g. "NV_TELESALE")
         # {'YYYY-MM-DD': N} — ngày NV hưởng chế độ con nhỏ, được đi muộn / về sớm thêm
@@ -758,6 +775,9 @@ class EmployeeState:
         if not self.rules:
             self.init_rules()
 
+        # Ngày vi phạm → bảng phạt hiệu lực ngày đó (_calc_penalty).
+        self._penalty_date = self._event_date(event)
+
         # --- Snapshot TRƯỚC khi xử lý (để tính delta) ---
         state_before = {
             "tong_ngay_cong": self.tong_ngay_cong,
@@ -953,16 +973,31 @@ class EmployeeState:
     # ------------------------------------------------------------------
     # Helper: tính phạt theo số phút vi phạm
     # ------------------------------------------------------------------
+    @staticmethod
+    def _event_date(event):
+        """Ngày của event (event.data['date'] dạng ISO) — None nếu không đọc được."""
+        raw = (getattr(event, "data", None) or {}).get("date")
+        if isinstance(raw, _dt.datetime):
+            return raw.date()
+        if isinstance(raw, _dt.date):
+            return raw
+        try:
+            return _dt.date.fromisoformat(str(raw)[:10]) if raw else None
+        except ValueError:
+            return None
+
     def _calc_penalty(self, minutes: int, pending_violations: int = 0) -> int:
         """
         Tra mức phạt (VNĐ) từ AttendancePolicyVersion trong DB.
+        - Bảng phạt = phiên bản hiệu lực NGÀY VI PHẠM (self._penalty_date), không phải
+          ngày tính lại — tính lại tháng cũ không bị áp bảng phạt mới.
         - Áp dụng nhân đôi khi số lần ĐI MUỘN/VỀ SỚM trong tháng >= threshold
           (KHÔNG tính quên chấm công — quy tắc xác nhận 01/10/2026).
         - Trả về -1 nếu phải trừ công thay vì phạt tiền (>120 phút).
         """
         if _PolicyLoader is not None:
             try:
-                cfg = _PolicyLoader.load(_dt.date.today())
+                cfg = _PolicyLoader.load(self._penalty_date or _dt.date.today())
                 policy = cfg.get("policy", {})
                 tiers  = cfg.get("penalty_tiers", [])
                 threshold    = int(policy.get("penalty_multiplier_threshold", 7))
@@ -987,16 +1022,41 @@ class EmployeeState:
                 logger.warning("_calc_penalty: không tải được policy từ DB (%s), dùng bảng cứng", exc)
 
         # Fallback: bảng phạt cứng khi chưa có DB config
-        if minutes <= 10:
-            return 50_000
-        elif minutes <= 30:
-            return 100_000
-        elif minutes <= 60:
-            return 120_000
-        elif minutes < 120:
-            return 200_000
-        else:
-            return -1  # Sentinel: muộn/sớm >= 2 tiếng → trừ 0.5 công
+        return _fallback_penalty(minutes)
+
+    def _base_penalty(self, minutes: int):
+        """(mức phạt theo bảng CHƯA nhân hệ số lỗi thứ 7+, hệ số nhân của quy định) của
+        ngày vi phạm. Mức phạt = -1 nếu bậc đó trừ công thay vì phạt tiền."""
+        if _PolicyLoader is not None:
+            try:
+                cfg = _PolicyLoader.load(self._penalty_date or _dt.date.today())
+                multiplier_v = float(cfg.get("policy", {}).get("penalty_multiplier_value", 2.0))
+                fine, work_ded = _PolicyLoader.lookup_penalty(minutes, False, cfg.get("penalty_tiers", []))
+                return (-1 if work_ded > 0 else int(fine)), multiplier_v
+            except Exception as exc:
+                logger.warning("_base_penalty: không tải được policy từ DB (%s), dùng bảng cứng", exc)
+        # Bảng cứng (fallback của _calc_penalty) không nhân hệ số.
+        return _fallback_penalty(minutes), 1.0
+
+    def _penalty_after_grace(self, original_penalty: int, actual_minutes: int, remaining_minutes: int) -> int:
+        """Tiền phạt còn phải chịu cho phần phút vượt 30 phút được giải trình "cứu".
+
+        Phần còn lại tính theo bậc của số phút còn lại, với ĐÚNG hệ số đã áp cho lần vi
+        phạm đó vào ngày vi phạm — không phải hệ số lúc đơn được duyệt (lúc đó bộ đếm đi
+        muộn/về sớm của tháng đã cao hơn, dễ bị coi là lỗi thứ 7+ và nhân đôi, khiến phần
+        còn lại vượt cả tiền phạt gốc → hoàn 0đ).
+
+        Hệ số của ngày vi phạm suy ra từ chính tiền phạt gốc: gốc >= bậc của số phút thực
+        tế x hệ số → hôm đó đã bị nhân. Không bao giờ vượt tiền phạt gốc. Phần còn lại rơi
+        vào bậc trừ công (> 120') thì giữ nguyên tiền phạt gốc.
+        """
+        base_remaining, multiplier_v = self._base_penalty(remaining_minutes)
+        if base_remaining == -1:
+            return original_penalty
+        base_actual, _ = self._base_penalty(actual_minutes)
+        doubled = base_actual > 0 and multiplier_v > 1 and original_penalty >= base_actual * multiplier_v
+        multiplier = multiplier_v if doubled else 1.0
+        return min(original_penalty, int(base_remaining * multiplier))
 
     def _get_penalty_for_date(self, event_date: str, explanation_type: str = None) -> int:
         """Tính tiền phạt đã áp dụng cho một ngày (hoặc từng loại đi muộn/về sớm cụ thể)."""
@@ -1983,12 +2043,12 @@ class EmployeeState:
                 ):
                     actual_late_minutes = self._get_late_minutes_for_date(event_date, explanation_type)
                     remaining_minutes = max(0, actual_late_minutes - LATE_EXPLANATION_GRACE_MINUTES)
-                    remaining_penalty = self._calc_penalty(remaining_minutes) if remaining_minutes > 0 else 0
-                    if remaining_penalty == -1:
-                        # Sentinel "trừ công thay vì phạt tiền" (>120 phút) - trường hợp
-                        # hiếm (muộn/sớm gốc phải > 150 phút); không xử lý trừ công ở đây,
-                        # chỉ giữ lại phạt tiền gốc cho phần vượt để tránh miễn phạt sai.
-                        remaining_penalty = penalty_to_remove
+                    # Hệ số x2 lấy theo ngày vi phạm, không theo lúc duyệt; phần còn lại rơi
+                    # vào bậc trừ công thì giữ nguyên phạt gốc — xem _penalty_after_grace.
+                    remaining_penalty = (
+                        self._penalty_after_grace(penalty_to_remove, actual_late_minutes, remaining_minutes)
+                        if remaining_minutes > 0 else 0
+                    )
                     penalty_to_remove = max(0, penalty_to_remove - remaining_penalty)
                     logger.info(
                         "[Explanation Approval Rule] %s %s: %d phút, cứu %d phút đầu, "
