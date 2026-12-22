@@ -4,9 +4,11 @@ recruitment/pipeline_views.py – ViewSets cho Application, Interview, Evaluatio
 import logging
 from datetime import datetime, time, timedelta
 
+from django.db import transaction
 from django.utils.dateparse import parse_datetime, parse_date
 from django.utils import timezone
 from rest_framework import viewsets, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -145,7 +147,8 @@ def build_interview_email_context(application, scheduled_at, duration_minutes, l
     return {
         'candidate_name': candidate.full_name,
         'job_title': job.title if job else 'Chưa xác định',
-        'scheduled_at_formatted': scheduled_at.strftime('%d/%m/%Y lúc %H:%M'),
+        # Giờ địa phương: giá trị đọc từ DB là UTC.
+        'scheduled_at_formatted': timezone.localtime(scheduled_at).strftime('%d/%m/%Y lúc %H:%M'),
         'duration_minutes': duration_minutes,
         'location': location or 'Sẽ được xác nhận',
         'interviewer_names': interviewer_names or 'Đang xác định',
@@ -159,10 +162,30 @@ def render_interview_scheduled_email_from_context(context):
     return render_email_template('interview_scheduled', context)
 
 
-def queue_interview_scheduled_email(interview, actor):
-    """Queue email thông báo lịch phỏng vấn cho ứng viên theo luồng hiện có."""
-    from hrm.models import EmailQueue
+class CandidateEmailError(Exception):
+    """Gửi email cho ứng viên thất bại; `status_code` là mã HTTP trả về cho web."""
 
+    def __init__(self, message, status_code=400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def send_candidate_email(candidate, subject, body_text, body_html):
+    """Gửi NGAY 1 email cho ứng viên qua Gmail (hrm.utils.send_email_via_gmail). Trả địa chỉ đã gửi.
+
+    Không dùng hrm.EmailQueue: hàng đợi đó gắn FK nhân viên, ứng viên chưa phải nhân viên."""
+    from hrm.utils import send_email_via_gmail
+
+    to = (candidate.email or '').strip()
+    if not to:
+        raise CandidateEmailError('Ứng viên chưa có email.')
+    if not send_email_via_gmail(to=to, subject=subject, body=body_text, html_body=body_html):
+        raise CandidateEmailError('Gửi email không thành công. Kiểm tra cấu hình Gmail hoặc thử lại sau.', status_code=502)
+    return to
+
+
+def send_interview_scheduled_email(interview, actor):
+    """Gửi email thông báo lịch phỏng vấn cho ứng viên, đánh dấu đã gửi. Trả địa chỉ đã gửi."""
     candidate = interview.application.candidate
     interviewer_names = ' & '.join([
         get_user_display_name(interviewer)
@@ -178,20 +201,12 @@ def queue_interview_scheduled_email(interview, actor):
     )
 
     rendered = render_interview_scheduled_email_from_context(context)
-
-    EmailQueue.objects.create(
-        recipient_email=candidate.email,
-        subject=rendered['subject'],
-        body_text=rendered['body_text'],
-        body_html=rendered['body_html'],
-        email_type='interview_scheduled',
-        related_object_id=interview.id,
-        created_by=actor,
-    )
+    to = send_candidate_email(candidate, rendered['subject'], rendered['body_text'], rendered['body_html'])
 
     interview.interview_email_sent = True
     interview.interview_email_sent_at = timezone.now()
     interview.save(update_fields=['interview_email_sent', 'interview_email_sent_at', 'updated_at'])
+    return to
 
 
 class ApplicationViewSet(viewsets.ModelViewSet):
@@ -475,11 +490,15 @@ class ApplicationViewSet(viewsets.ModelViewSet):
         if interviewer:
             interview.interviewers.add(interviewer)
 
+        # Ứng viên có email thì gửi thư mời ngay; lỗi gửi không chặn việc đặt lịch.
         email_send_error = None
-        try:
-            queue_interview_scheduled_email(interview, user)
-        except Exception as exc:
-            email_send_error = str(exc)
+        has_email = bool((application.candidate.email or '').strip())
+        if has_email:
+            try:
+                send_interview_scheduled_email(interview, user)
+            except Exception as exc:
+                logger.warning('Không gửi được email phỏng vấn interview=%s: %s', interview.id, exc)
+                email_send_error = str(exc)
 
         # Mark pipeline status
         application.cv_process_status = 'ACCEPTED'
@@ -505,7 +524,12 @@ class ApplicationViewSet(viewsets.ModelViewSet):
         sync_candidate_status_from_application(application)
 
         response_data = InterviewSerializer(interview).data
-        response_data['email_status'] = 'sent' if interview.interview_email_sent else 'pending'
+        if interview.interview_email_sent:
+            response_data['email_status'] = 'sent'
+        elif not has_email:
+            response_data['email_status'] = 'no_email'
+        else:
+            response_data['email_status'] = 'failed'
         if email_send_error:
             response_data['email_error'] = email_send_error
 
@@ -739,8 +763,127 @@ class InterviewViewSet(viewsets.ModelViewSet):
         _notify_recruitment_need_for_interview(interview)
 
     def perform_update(self, serializer):
-        interview = serializer.save()
+        instance = serializer.instance
+        previous_scheduled_at = instance.scheduled_at
+        data = serializer.validated_data
+        new_start = data.get('scheduled_at', previous_scheduled_at)
+        new_duration = data.get('duration_minutes', instance.duration_minutes) or 60
+        if new_start != previous_scheduled_at and new_start < timezone.now():
+            raise ValidationError({'scheduled_at': ['Không đổi lịch về thời điểm đã qua.']})
+
+        with transaction.atomic():
+            interview = serializer.save()
+            if interview.status == 'CANCELLED':
+                if self._release_room_booking(interview):
+                    interview.save(update_fields=['room_booking_id', 'updated_at'])
+            else:
+                room_location = self._sync_room_booking(
+                    interview, new_start, new_start + timedelta(minutes=new_duration),
+                    self.request.data.get('room_id'),
+                )
+                if room_location and 'location' not in self.request.data:
+                    interview.location = room_location
+                    interview.save(update_fields=['location', 'updated_at'])
         sync_candidate_status_from_application(interview.application)
+
+    def _log_booking_change(self, action_code, booking, old_start=None, old_end=None, note=''):
+        from hrm.models import MeetingRoomBookingLog
+
+        deleted = action_code == 'DELETED'
+        MeetingRoomBookingLog.objects.create(
+            booking=None if deleted else booking,
+            room=booking.room,
+            action=action_code,
+            booking_source=booking.booking_source,
+            old_start_time=old_start,
+            old_end_time=old_end,
+            new_start_time=None if deleted else booking.start_time,
+            new_end_time=None if deleted else booking.end_time,
+            contact_name=booking.contact_name,
+            contact_phone=booking.contact_phone,
+            ai_agent_name=booking.ai_agent_name,
+            performed_by=self.request.user,
+            note=note,
+        )
+
+    def _sync_room_booking(self, interview, start, end, room_param):
+        """Dời lịch đặt phòng theo giờ mới / đổi sang phòng `room_id` (nếu gửi).
+
+        Trả nhãn địa điểm của phòng nếu phòng thay đổi (để ghi vào `location`), ngược lại None.
+        Phòng đã kín ở giờ mới → lỗi 400, không lưu gì (chạy trong transaction của perform_update)."""
+        from hrm.models import MeetingRoom, MeetingRoomBooking
+
+        booking = None
+        if interview.room_booking_id:
+            booking = MeetingRoomBooking.objects.select_related('room').filter(pk=interview.room_booking_id).first()
+
+        if room_param not in (None, ''):
+            try:
+                room = MeetingRoom.objects.get(pk=int(room_param), is_active=True)
+            except (MeetingRoom.DoesNotExist, TypeError, ValueError):
+                raise ValidationError({'room_id': ['Phòng họp không hợp lệ.']})
+        elif booking is not None:
+            room = booking.room
+        else:
+            return None  # Buổi không giữ phòng và không chọn phòng → không đụng tới phòng họp.
+
+        if booking is not None and (booking.room_id, booking.start_time, booking.end_time) == (room.id, start, end):
+            return None
+
+        conflict = MeetingRoomBooking.objects.filter(room=room, start_time__lt=end, end_time__gt=start)
+        if booking is not None:
+            conflict = conflict.exclude(pk=booking.pk)
+        if conflict.exists():
+            raise ValidationError({'room_id': [f'{room.name} đã có lịch trong khung giờ này — chọn phòng khác.']})
+
+        user = self.request.user
+        room_changed = booking is None or booking.room_id != room.id
+        note = f'Đổi lịch phỏng vấn #{interview.pk}'
+        if booking is not None:
+            old_start, old_end = booking.start_time, booking.end_time
+            booking.room = room
+            booking.start_time = start
+            booking.end_time = end
+            booking.save(update_fields=['room', 'start_time', 'end_time', 'updated_at'])
+            self._log_booking_change('UPDATED', booking, old_start=old_start, old_end=old_end, note=note)
+        else:
+            from employee.models import Employee
+
+            employee = Employee.objects.filter(user=user).first()
+            booking = MeetingRoomBooking.objects.create(
+                room=room,
+                title=f"Phỏng vấn: {interview.application.candidate.full_name}",
+                note=interview.notes or '',
+                booked_by=employee,
+                booked_by_user=user,
+                booking_source='USER',
+                contact_name=(employee.full_name if employee else get_user_display_name(user)),
+                contact_phone=(getattr(employee, 'phone_number', '') if employee else ''),
+                start_time=start,
+                end_time=end,
+            )
+            interview.room_booking_id = booking.id
+            interview.save(update_fields=['room_booking_id', 'updated_at'])
+            self._log_booking_change('CREATED', booking, note=note)
+        return f"{room.name} ({room.code})" if room_changed else None
+
+    def _release_room_booking(self, interview):
+        """Huỷ buổi phỏng vấn → trả phòng họp (chỉ lịch đặt phòng chưa kết thúc; lịch đã qua giữ làm lịch sử).
+        Trả True nếu đã gỡ `room_booking_id` khỏi buổi phỏng vấn (người gọi tự lưu)."""
+        from hrm.models import MeetingRoomBooking
+
+        if not interview.room_booking_id:
+            return False
+        booking = MeetingRoomBooking.objects.select_related('room').filter(
+            pk=interview.room_booking_id, end_time__gt=timezone.now(),
+        ).first()
+        if booking is None:
+            return False
+        self._log_booking_change('DELETED', booking, old_start=booking.start_time, old_end=booking.end_time,
+                                 note=f'Huỷ lịch phỏng vấn #{interview.pk}')
+        booking.delete()
+        interview.room_booking_id = None
+        return True
 
     def perform_destroy(self, instance):
         application = instance.application
@@ -787,10 +930,12 @@ class InterviewViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='cancel')
     def cancel(self, request, pk=None):
-        """Huỷ lịch phỏng vấn."""
+        """Huỷ lịch phỏng vấn — trả luôn phòng họp đã giữ."""
         interview = self.get_object()
         interview.status = 'CANCELLED'
-        interview.save()
+        with transaction.atomic():
+            self._release_room_booking(interview)
+            interview.save()
         sync_candidate_status_from_application(interview.application)
         return Response(InterviewSerializer(interview).data)
 
@@ -972,7 +1117,7 @@ class InterviewViewSet(viewsets.ModelViewSet):
         scheduled_at = interview.scheduled_at
         
         # Format datetime for display
-        scheduled_at_formatted = scheduled_at.strftime('%d/%m/%Y lúc %H:%M')
+        scheduled_at_formatted = timezone.localtime(scheduled_at).strftime('%d/%m/%Y lúc %H:%M')
         interviewer_names = ' & '.join([
             get_user_display_name(interviewer) 
             for interviewer in interview.interviewers.all()
@@ -1003,17 +1148,18 @@ class InterviewViewSet(viewsets.ModelViewSet):
         """Gửi email lịch phỏng vấn cho ứng viên."""
 
         interview = self.get_object()
-        candidate = interview.application.candidate
 
         try:
-            queue_interview_scheduled_email(interview, request.user)
-
-            return Response({
-                'detail': f'Email lịch phỏng vấn đã được gửi tới {candidate.email}',
-                'status': 'queued'
-            }, status=status.HTTP_200_OK)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            to = send_interview_scheduled_email(interview, request.user)
+        except CandidateEmailError as exc:
+            return Response({'detail': str(exc)}, status=exc.status_code)
+        except Exception as exc:
+            logger.exception('Gửi email lịch phỏng vấn lỗi interview=%s', interview.id)
+            return Response({'detail': f'Gửi email không thành công: {exc}'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'detail': f'Email lịch phỏng vấn đã được gửi tới {to}',
+            'status': 'sent',
+        }, status=status.HTTP_200_OK)
 
 
 class InterviewEvaluationViewSet(viewsets.ModelViewSet):
@@ -1174,10 +1320,8 @@ class OfferViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='send-offer-email')
     def send_offer_email(self, request, pk=None):
         """Gửi email thư đề nghị việc làm cho ứng viên."""
-        from django.core.mail import send_mail
         from .email_templates import render_email_template
-        from hrm.models import EmailQueue
-        
+
         offer = self.get_object()
         candidate = offer.application.candidate
         job = offer.application.job
@@ -1195,24 +1339,15 @@ class OfferViewSet(viewsets.ModelViewSet):
         
         try:
             rendered = render_email_template('offer_letter', context)
-            
-            # Create email queue record
-            EmailQueue.objects.create(
-                recipient_email=candidate.email,
-                subject=rendered['subject'],
-                body_text=rendered['body_text'],
-                body_html=rendered['body_html'],
-                email_type='offer_letter',
-                related_object_id=offer.id,
-                created_by=request.user,
-            )
-            
-            offer.sent_at = timezone.now()
-            offer.save()
-            
-            return Response({
-                'detail': f'Email thư đề nghị công việc đã được gửi tới {candidate.email}',
-                'status': 'queued'
-            }, status=status.HTTP_200_OK)
+            to = send_candidate_email(candidate, rendered['subject'], rendered['body_text'], rendered['body_html'])
+        except CandidateEmailError as exc:
+            return Response({'detail': str(exc)}, status=exc.status_code)
         except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        offer.sent_at = timezone.now()
+        offer.save()
+        return Response({
+            'detail': f'Email thư đề nghị công việc đã được gửi tới {to}',
+            'status': 'sent'
+        }, status=status.HTTP_200_OK)

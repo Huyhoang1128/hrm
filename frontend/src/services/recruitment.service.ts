@@ -218,7 +218,8 @@ export interface CandidateCreateData {
   email: string;
   phone?: string;
   gender?: string;
-  date_of_birth?: string;
+  /** null = xoá ngày sinh khi sửa ứng viên. */
+  date_of_birth?: string | null;
   address?: string;
   cv_url?: string;
   skills?: string;
@@ -228,7 +229,8 @@ export interface CandidateCreateData {
   education?: string;
   current_company?: string;
   current_position?: string;
-  expected_salary?: number;
+  /** null = xoá lương mong muốn khi sửa ứng viên. */
+  expected_salary?: number | null;
   source?: CandidateSource;
   status?: CandidateStatus;
   tags?: string;

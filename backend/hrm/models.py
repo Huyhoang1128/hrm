@@ -3044,14 +3044,22 @@ class CompanyAnnouncement(models.Model):
                 return True
         return False
     
+    @property
+    def targets_everyone(self):
+        """Gửi cho mọi người: tích "Áp dụng cho tất cả", HOẶC không chọn phòng ban / vị trí / nhân viên nào
+        (form đăng thông báo không có phần phạm vi → trước đây lưu apply_to_all=False = "gửi cho không ai")."""
+        if self.apply_to_all:
+            return True
+        return not (self.departments.exists() or self.positions.exists() or self.employees.exists())
+
     def should_apply_to_employee(self, employee):
         """Kiểm tra xem thông báo có áp dụng cho nhân viên không"""
         if not self.is_active:
             return False
-        
-        if self.apply_to_all:
+
+        if self.targets_everyone:
             return True
-        
+
         # Kiểm tra phòng ban
         if self.departments.exists() and employee.department in self.departments.all():
             return True
@@ -4183,7 +4191,18 @@ class OnboardingProcess(models.Model):
         self.token_expires_at = timezone.now() + timezone.timedelta(days=2)
         self.save()
         return self.employee_token
-    
+
+    def ensure_employee_token(self):
+        """Link điền thông tin để HCNS sao chép / gửi: còn hạn thì GIỮ NGUYÊN token (có thể đã gửi qua
+        email / Zalo) và gia hạn thêm 2 ngày; chưa có / hết hạn thì tạo mới. Trả (token, đã_tạo_mới)."""
+        if self.employee_token and self.is_token_valid():
+            extended = timezone.now() + timezone.timedelta(days=2)
+            if extended > self.token_expires_at:
+                self.token_expires_at = extended
+                self.save(update_fields=['token_expires_at', 'updated_at'])
+            return self.employee_token, False
+        return self.generate_employee_token(), True
+
     def is_token_valid(self):
         """Kiểm tra token còn hiệu lực không"""
         if not self.employee_token or not self.token_expires_at:
@@ -4280,67 +4299,82 @@ class OnboardingProcess(models.Model):
         return progress
     
     def start_process(self):
-        """Bắt đầu quy trình onboarding, tạo Employee, và bật tất cả task sang IN_PROGRESS"""
-        if self.status == 'DRAFT':
-            self.status = 'IN_PROGRESS'
-            self.save()
+        """Bắt đầu quy trình onboarding: tạo User + Employee, bật tất cả task sang IN_PROGRESS.
 
-            # Bật tất cả task PENDING → IN_PROGRESS cùng lúc.
-            # Admin sẽ bấm "Hoàn thành" trên từng task khi xong.
-            pending_tasks = list(self.tasks.filter(status='PENDING').order_by('order'))
-            now = timezone.now()
-            for t in pending_tasks:
-                t.status = 'IN_PROGRESS'
-                t.started_at = now
-            if pending_tasks:
-                OnboardingTask.objects.bulk_update(pending_tasks, ['status', 'started_at'])
-            if not self.employee:
-                from django.contrib.auth.models import User
-                from employee.models import Employee
-                import re
+        Chạy trong 1 transaction: lỗi (vd trùng mã NV) thì rollback toàn bộ — không còn User mồ côi,
+        onboarding vẫn DRAFT để bấm "Bắt đầu" lại. Trả False nếu onboarding không ở DRAFT.
+        """
+        if self.status != 'DRAFT':
+            return False
+        from django.db import transaction
 
-                # Generate employee_id trước
-                employee_id = Employee.generate_next_employee_id(company_unit=self.company_unit)
-                resolved_company_unit = Employee.resolve_company_unit(self.company_unit)
+        original_employee = self.employee
+        try:
+            with transaction.atomic():
+                self._start_draft_process()
+        except Exception:
+            self.status = 'DRAFT'
+            self.employee = original_employee
+            raise
+        return True
 
-                # Username = employee_id (nv00001, nv00002,...)
-                username = employee_id.lower()
+    def _start_draft_process(self):
+        self.status = 'IN_PROGRESS'
+        self.save()
 
-                password = branding.default_password(employee_id)
+        # Bật tất cả task PENDING → IN_PROGRESS cùng lúc.
+        # Admin sẽ bấm "Hoàn thành" trên từng task khi xong.
+        pending_tasks = list(self.tasks.filter(status='PENDING').order_by('order'))
+        now = timezone.now()
+        for t in pending_tasks:
+            t.status = 'IN_PROGRESS'
+            t.started_at = now
+        if pending_tasks:
+            OnboardingTask.objects.bulk_update(pending_tasks, ['status', 'started_at'])
+        if self.employee:
+            return
 
-                user = User.objects.create_user(
-                    username=username,
-                    email=self.candidate_email,
-                    password=password,
-                    first_name=self.candidate_name.split()[-1] if self.candidate_name else '',
-                    last_name=' '.join(self.candidate_name.split()[:-1]) if self.candidate_name else ''
-                )
+        # Generate employee_id trước
+        employee_id = Employee.generate_next_employee_id(company_unit=self.company_unit)
+        resolved_company_unit = Employee.resolve_company_unit(self.company_unit)
 
-                employee = Employee.objects.create(
-                    user=user,
-                    employee_id=employee_id,
-                    full_name=self.candidate_name,
-                    email=self.candidate_email,
-                    phone=self.candidate_phone,
-                    position=self.position,
-                    department=self.department,
-                    manager=self.direct_manager,
-                    company_unit=resolved_company_unit,
-                    date_of_birth=self.date_of_birth,
-                    citizen_id=self.citizen_id,
-                    permanent_address=self.permanent_address,
-                    current_address=self.current_address,
-                    bank_name=self.bank_name,
-                    bank_account=self.bank_account,
-                    bank_branch=self.bank_branch,
-                    tax_code=self.tax_code,
-                    hire_date=self.start_date,
-                )
-                self.employee = employee
-                self.save()
+        # Username = employee_id (viết hoa) — cùng quy ước với OnboardingProcessCreateSerializer và import.
+        username = employee_id
+        password = branding.default_password(employee_id)
+        name_parts = (self.candidate_name or '').split()
 
-            return True
-        return False
+        user = User.objects.create_user(
+            username=username,
+            email=self.candidate_email or '',
+            password=password,
+            first_name=name_parts[-1] if name_parts else '',
+            last_name=' '.join(name_parts[:-1]) if name_parts else '',
+        )
+
+        # Map đúng field của Employee (email cá nhân, SĐT, CCCD, thường trú, ngày vào làm).
+        employee = Employee.objects.create(
+            user=user,
+            employee_id=employee_id,
+            full_name=self.candidate_name,
+            personal_email=self.candidate_email or '',
+            phone_number=self.candidate_phone or '',
+            position=self.position,
+            department=self.department,
+            manager=self.direct_manager,
+            company_unit=resolved_company_unit,
+            date_of_birth=self.date_of_birth,
+            cccd_number=self.citizen_id or '',
+            permanent_residence=self.permanent_address or '',
+            current_address=self.current_address or None,
+            bank_name=self.bank_name or '',
+            bank_account=self.bank_account or '',
+            bank_branch=self.bank_branch or '',
+            tax_code=self.tax_code or None,
+            start_date=self.start_date,
+        )
+        self.employee = employee
+        self.save()
+
     def create_default_tasks(self):
         """Tạo các task onboarding theo quy trình mới"""
         

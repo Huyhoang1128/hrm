@@ -478,7 +478,7 @@ const EmployeeList: React.FC = () => {
       fetchEmployees(searchTerm, statusFilter, departmentFilter, currentPage, itemsPerPage, contractTypeFilter);
       fetchStats(); // Refresh stats
     } catch (err: any) {
-      alert('Vô hiệu hóa thất bại: ' + (err.message || 'Lỗi không xác định'));
+      alert('Vô hiệu hóa thất bại: ' + (err.response?.data?.message || err.message || 'Lỗi không xác định'));
     }
   };
   const handleExport = async () => {
@@ -2211,8 +2211,8 @@ const EmployeeList: React.FC = () => {
           <div className="overflow-y-auto flex-1 px-6 py-4 space-y-5">
             <p className="text-xs text-gray-500 bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-2">
               Dùng khi 1 quản lý nghỉ việc/offboard — chọn quản lý cũ và quản lý mới, hệ thống sẽ
-              tự động chuyển <strong>toàn bộ nhân viên</strong> đang có quản lý trực tiếp là quản lý cũ
-              sang quản lý mới.
+              tự động chuyển <strong>toàn bộ nhân viên đang làm việc</strong> (gồm thử việc) đang có quản lý
+              trực tiếp là quản lý cũ sang quản lý mới. Người đã nghỉ, tạm nghỉ, tạm dừng giữ nguyên quản lý cũ.
             </p>
 
             {loadingManagerOptions ? (

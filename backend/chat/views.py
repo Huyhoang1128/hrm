@@ -33,7 +33,6 @@ from .models import (
 	ReactionSummaryCache,
 	ReactionType,
 	UserReactionUsage,
-	UsernameHistory,
 )
 from .serializers import (
 	ChatNotificationSerializer,
@@ -42,8 +41,8 @@ from .serializers import (
 	MessageSerializer,
 	ReactionTypeSerializer,
 )
+from .user_sync import ensure_chat_user
 from hrm.utils import upload_file_to_cloudfly
-from users.utils import get_user_display_name
 
 
 # Giới hạn ảnh chat + icon reaction — web đọc cùng các hằng số qua GET /api-hrm/system-rules/ (section "chat").
@@ -55,26 +54,8 @@ REACTION_ICON_SIZE = 96
 
 
 def _ensure_chat_user(auth_user):
-	org, _ = Organization.objects.get_or_create(name='Default Organization')
-	employee = getattr(auth_user, 'employee', None)
-	display_name = (employee.full_name if employee else '') or get_user_display_name(auth_user)
-	chat_user, created = ChatUser.objects.get_or_create(
-		auth_user=auth_user,
-		defaults={
-			'org': org,
-			'username': auth_user.username,
-			'display_name': display_name,
-			'email': auth_user.email or '',
-			'status': ChatUser.Status.ACTIVE,
-		},
-	)
-	if created:
-		UsernameHistory.objects.create(user=chat_user, username=chat_user.username)
-	elif chat_user.display_name != display_name or chat_user.email != (auth_user.email or ''):
-		chat_user.display_name = display_name
-		chat_user.email = auth_user.email or ''
-		chat_user.save(update_fields=['display_name', 'email'])
-	return chat_user
+	# Đồng bộ username chat theo tài khoản đăng nhập, không vấp trùng tên (chat/user_sync.py).
+	return ensure_chat_user(auth_user)
 
 
 def _sync_company_public_channel(current_user):

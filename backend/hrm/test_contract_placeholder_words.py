@@ -1,5 +1,7 @@
 """Placeholder hợp đồng: số tiền / số tháng bằng chữ, đồng bộ sau override,
 và thay placeholder ở header/footer riêng của trang đầu."""
+from decimal import Decimal
+
 from django.test import SimpleTestCase
 from docx import Document
 
@@ -28,6 +30,12 @@ class VietnameseWordsTests(SimpleTestCase):
         self.assertEqual(_parse_vnd_amount('6.000.000'), 6_000_000)
         self.assertEqual(_parse_vnd_amount('6,000,000'), 6_000_000)
         self.assertEqual(_parse_vnd_amount(''), 0)
+        # Có đơn vị / phần thập phân (giá trị Decimal, HCNS gõ tay) không bị ghép thành số khác.
+        self.assertEqual(_parse_vnd_amount('6.000.000 VNĐ'), 6_000_000)
+        self.assertEqual(_parse_vnd_amount('8.000.000 đồng'), 8_000_000)
+        self.assertEqual(_parse_vnd_amount('13000000.00'), 13_000_000)
+        self.assertEqual(_parse_vnd_amount('8.000.000,50'), 8_000_000)
+        self.assertEqual(_parse_vnd_amount(Decimal('13000000.00')), 13_000_000)
 
     def test_words_follow_overridden_numbers(self):
         p = {'{{luong_co_ban}}': '8.000.000', '{{luong_co_ban_bang_chu}}': 'sai',

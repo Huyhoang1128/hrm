@@ -454,8 +454,8 @@ const OnboardingDetail: React.FC = () => {
     if (!id) return;
     setTokenLoading(true);
     try {
-      await onboardingService.generateToken(parseInt(id));
-      showSuccess('Đã khởi tạo link điền thông tin cho nhân viên.');
+      const res = await onboardingService.generateToken(parseInt(id));
+      showSuccess(res.data?.reused ? res.message : 'Đã khởi tạo link điền thông tin cho nhân viên.');
       await fetchOnboardingDetail();
     } catch (error: any) {
       showError(error.response?.data?.message || 'Không thể tạo link');

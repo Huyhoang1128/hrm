@@ -269,7 +269,24 @@ class PositionSerializer(serializers.ModelSerializer):
         return attrs
 
 
+def _require_end_date_for_left_status(attrs, instance=None):
+    """Trạng thái "Đã nghỉ" phải có Ngày nghỉ việc (employee/status_rules.py). Chỉ kiểm khi request
+    đụng tới trạng thái hoặc ngày nghỉ việc — sửa field khác của hồ sơ cũ vẫn lưu được."""
+    from employee.status_rules import END_DATE_REQUIRED_MESSAGE, end_date_missing
+    if 'employment_status' not in attrs and 'end_date' not in attrs:
+        return
+    status = attrs.get('employment_status', getattr(instance, 'employment_status', None))
+    end_date = attrs['end_date'] if 'end_date' in attrs else getattr(instance, 'end_date', None)
+    if end_date_missing(status, end_date):
+        raise serializers.ValidationError({'end_date': END_DATE_REQUIRED_MESSAGE})
+
+
 class EmployeeSerializer(serializers.ModelSerializer):
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        _require_end_date_for_left_status(attrs, self.instance)
+        return attrs
+
     def validate_rank(self, value):
         # Cấp bậc lưu mã (employee.models.RANK_CHOICES); web / client cũ gửi nhãn vẫn nhận.
         return normalize_rank(value)
@@ -798,7 +815,9 @@ class EmployeeCreateSerializer(serializers.ModelSerializer):
                 django_validate_password(password, probe)
             except DjangoValidationError as e:
                 raise serializers.ValidationError({'password': list(e.messages)})
-        return super().validate(attrs)
+        attrs = super().validate(attrs)
+        _require_end_date_for_left_status(attrs, self.instance)
+        return attrs
 
     def create(self, validated_data):
         """
@@ -1420,7 +1439,8 @@ class AssetListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Asset
         fields = [
-            'id', 'asset_code', 'name', 'asset_type', 'asset_type_display',
+            # description: màn chi tiết mở từ dòng danh sách → thiếu field này thì "Mô tả / Ghi chú" không hiện.
+            'id', 'asset_code', 'name', 'description', 'asset_type', 'asset_type_display',
             'brand', 'model', 'status', 'status_display', 'condition', 'condition_display',
             'department', 'department_name', 'dimensions', 'facility_code',
             'usage_area', 'usage_department', 'usage_department_name', 'usage_department_code',
@@ -2597,6 +2617,8 @@ class CompanyAnnouncementSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        # Không chọn phòng ban / vị trí / nhân viên nào = gửi cho tất cả (CompanyAnnouncement.targets_everyone).
+        data['apply_to_all'] = instance.targets_everyone
         if instance.attachment:
             from django.conf import settings as django_settings
             if getattr(django_settings, 'CLOUDFLY_ENABLED', False):
@@ -2714,6 +2736,8 @@ class CompanyAnnouncementListSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        # Không chọn phòng ban / vị trí / nhân viên nào = gửi cho tất cả (CompanyAnnouncement.targets_everyone).
+        data['apply_to_all'] = instance.targets_everyone
         if instance.attachment:
             from django.conf import settings as django_settings
             if getattr(django_settings, 'CLOUDFLY_ENABLED', False):
@@ -5526,7 +5550,7 @@ class EmployeeOnboardingFormSerializer(serializers.ModelSerializer):
                 employee.gender = employee_gender
                 employee.ethnicity = ethnicity or None
                 employee.nationality = nationality or None
-                employee.birth_place = birth_place or None
+                employee.birth_place = birth_place or ''  # cột NOT NULL — None làm lỗi DB
                 employee.region = region or None
                 employee.block = block or None
                 employee.section = section or None
@@ -5641,13 +5665,16 @@ class EmployeeOnboardingFormSerializer(serializers.ModelSerializer):
 
             # Upload VNEID file: lưu S3 key vào extra_info, đồng thời sync sang
             # Employee nếu đã link. Cover được case employee=None.
+            # Các bước "cố gắng" dưới đây chạy trong savepoint riêng: lỗi DB bị nuốt thì không làm hỏng
+            # transaction của cả lần submit (view bọc atomic).
             if vneid_screenshot_file:
                 try:
                     s3_key = upload_file_to_cloudfly(vneid_screenshot_file, 'vneid_screenshots')
                     _extra['vneid_screenshot'] = s3_key
                     if employee:
                         employee.vneid_screenshot = s3_key
-                        employee.save(update_fields=['vneid_screenshot'])
+                        with transaction.atomic():
+                            employee.save(update_fields=['vneid_screenshot'])
                 except Exception as e:
                     logger.error(f"Failed to upload vneid_screenshot fallback: {str(e)}")
 
@@ -5662,15 +5689,16 @@ class EmployeeOnboardingFormSerializer(serializers.ModelSerializer):
                     s3_key = upload_file_to_cloudfly(citizen_id_file, 'onboarding/documents')
                     # Lưu S3 key trực tiếp vào field citizen_id_file của OnboardingProcess
                     instance.citizen_id_file = s3_key
-                    instance.save(update_fields=['citizen_id_file'])
-                    OnboardingDocument.objects.create(
-                        onboarding_process=instance,
-                        document_name='CCCD (2 mặt)',
-                        document_type='OTHER',
-                        description='File CCCD được upload bởi nhân viên',
-                        file=s3_key,
-                        is_required=True
-                    )
+                    with transaction.atomic():
+                        instance.save(update_fields=['citizen_id_file'])
+                        OnboardingDocument.objects.create(
+                            onboarding_process=instance,
+                            document_name='CCCD (2 mặt)',
+                            document_type='OTHER',
+                            description='File CCCD được upload bởi nhân viên',
+                            file=s3_key,
+                            is_required=True
+                        )
                     logger.info(f"Saved citizen_id_file for {instance.onboarding_code}")
                 except Exception as e:
                     logger.error(f"Failed to save citizen_id_file: {str(e)}")

@@ -48,7 +48,8 @@ export interface OnboardingFormRules {
   phone_digits: number;
   citizen_id_digits: number;
   old_id_digits: number;
-  social_insurance_digits: number;
+  /** Mã BHXH: các độ dài hợp lệ (10 = mã cũ, 12 = số CCCD). */
+  social_insurance_digit_options: number[];
   tax_code_min_digits: number;
   tax_code_max_digits: number;
   min_age: number;

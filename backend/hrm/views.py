@@ -1066,16 +1066,26 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         employee = self.get_object()
         employee.employment_status = 'ACTIVE'
         employee.is_active = True
+        employee._changed_by = request.user  # ghi người thao tác vào lịch sử trạng thái
         employee.save()
         return Response({'success': True, 'message': f'Đã kích hoạt nhân viên {employee.full_name}'})
 
     @action(detail=True, methods=['post'])
     def deactivate(self, request, pk=None):
         from django.db import transaction
+        from employee.status_rules import DEACTIVATE_NEEDS_END_DATE_MESSAGE, end_date_missing
         employee = self.get_object()
+        # Vô hiệu hoá = chuyển "Đã nghỉ" → bắt buộc đã có Ngày nghỉ việc (employee/status_rules.py).
+        if end_date_missing('INACTIVE', employee.end_date):
+            return Response(
+                {'success': False, 'message': DEACTIVATE_NEEDS_END_DATE_MESSAGE,
+                 'end_date': [DEACTIVATE_NEEDS_END_DATE_MESSAGE]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         with transaction.atomic():
             employee.employment_status = 'INACTIVE'
             employee.is_active = False
+            employee._changed_by = request.user  # ghi người thao tác vào lịch sử trạng thái
             employee.save()
             # Đồng bộ với EmployeeSerializer.update(): khi nhân viên bị vô hiệu hoá,
             # mọi hợp đồng chưa hết hiệu lực phải chuyển CANCELLED — nếu không, Bulk
@@ -1344,7 +1354,8 @@ class EmployeeViewSet(viewsets.ModelViewSet):
     def change_manager(self, request):
         """
         Đổi quản lý trực tiếp hàng loạt — dùng khi 1 quản lý offboard, cần chuyển
-        thủ công toàn bộ nhân viên đang report cho họ sang quản lý mới.
+        thủ công toàn bộ nhân viên ĐANG LÀM VIỆC đang report cho họ sang quản lý mới.
+        Người đã nghỉ / tạm nghỉ / tạm dừng giữ nguyên quản lý cũ (lịch sử).
 
         POST /api-hrm/employees/change_manager/
         Body: {"old_manager_id": <id>, "new_manager_id": <id>}
@@ -1382,21 +1393,35 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         # Loại trừ new_manager khỏi tập bị đổi — nếu new_manager đang report cho
         # old_manager, update hàng loạt theo filter(manager=old_manager) sẽ vô tình
         # gán new_manager làm quản lý của chính họ (tự tham chiếu).
-        affected_qs = Employee.objects.filter(manager_id=old_manager_id).exclude(pk=new_manager_id)
-        affected_employees = list(
-            affected_qs.order_by('employee_id').values('id', 'employee_id', 'full_name')
+        # Chỉ chuyển người đang làm việc (gồm thử việc) — cùng định nghĩa ô "Đang làm việc"
+        # (_working_employee_q). Loại thêm người "Đã nghỉ" / đã vô hiệu hoá chưa có ngày nghỉ việc.
+        subordinates_qs = Employee.objects.filter(manager_id=old_manager_id).exclude(pk=new_manager_id)
+        working_q = (
+            _working_employee_q(timezone.localdate())
+            & ~Q(employment_status='INACTIVE')
+            & Q(is_active=True)
         )
-        count = affected_qs.update(manager=new_manager)
+        affected_employees = list(
+            subordinates_qs.filter(working_q).order_by('employee_id').values('id', 'employee_id', 'full_name')
+        )
+        kept_count = subordinates_qs.count() - len(affected_employees)
+        count = Employee.objects.filter(pk__in=[e['id'] for e in affected_employees]).update(manager=new_manager)
 
         logger.info(
             f"{request.user.username} đổi quản lý trực tiếp: "
-            f"{count} nhân viên từ {old_manager.employee_id} sang {new_manager.employee_id}"
+            f"{count} nhân viên từ {old_manager.employee_id} sang {new_manager.employee_id} "
+            f"(giữ nguyên {kept_count} người không còn làm việc)"
         )
 
+        message = (f'Đã chuyển {count} nhân viên đang làm việc từ quản lý "{old_manager.full_name}" '
+                   f'sang "{new_manager.full_name}"')
+        if kept_count:
+            message += f' (giữ nguyên {kept_count} người đã nghỉ / tạm nghỉ)'
         return Response({
             'success': True,
-            'message': f'Đã chuyển {count} nhân viên từ quản lý "{old_manager.full_name}" sang "{new_manager.full_name}"',
+            'message': message,
             'count': count,
+            'kept_count': kept_count,
             'employees': affected_employees,
         })
 
@@ -5674,6 +5699,11 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
             extra['created_by'] = Employee.objects.get(user=self.request.user)
         except Employee.DoesNotExist:
             pass
+        # Form đăng thông báo (multipart, không có phần phạm vi) không gửi apply_to_all → DRF hiểu là False.
+        # Không gửi cờ này và cũng không chọn phòng ban / vị trí / nhân viên → gửi cho tất cả.
+        data = self.request.data
+        if 'apply_to_all' not in data and not any(data.get(k) for k in ('departments', 'positions', 'employees')):
+            extra['apply_to_all'] = True
         self._validate_attachment_files()
         attachment = self.request.FILES.get('attachment')
         if attachment and getattr(settings, 'CLOUDFLY_ENABLED', False):
@@ -5759,7 +5789,7 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
 
         if include_company_feed:
             return (
-                announcement.apply_to_all
+                announcement.targets_everyone
                 or announcement.departments.exists()
                 or announcement.positions.exists()
             )
@@ -5847,17 +5877,21 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
                            and (self.request.user.is_staff or self.request.user.is_superuser))
         if self.request.user.is_authenticated and (home_feed or not is_admin_viewer):
             employee = self._get_request_employee()
+            # Không chọn phạm vi nào = gửi cho tất cả (CompanyAnnouncement.targets_everyone).
+            everyone = models.Q(apply_to_all=True) | models.Q(
+                departments__isnull=True, positions__isnull=True, employees__isnull=True,
+            )
             if employee:
                 if home_feed:
                     queryset = queryset.filter(
-                        models.Q(apply_to_all=True)
+                        everyone
                         | models.Q(departments__isnull=False)
                         | models.Q(positions__isnull=False)
                         | models.Q(employees=employee)
                     ).distinct()
                 else:
                     queryset = queryset.filter(
-                        models.Q(apply_to_all=True)
+                        everyone
                         | models.Q(departments=employee.department)
                         | models.Q(positions=employee.position)
                         | models.Q(employees=employee)
@@ -5865,7 +5899,7 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
             else:
                 if home_feed:
                     queryset = queryset.filter(
-                        models.Q(apply_to_all=True)
+                        everyone
                         | models.Q(departments__isnull=False)
                         | models.Q(positions__isnull=False)
                     ).distinct()
@@ -8439,7 +8473,13 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
         - by_position: breakdown theo vị trí tuyển dụng (Position.title -> count)
         """
         from datetime import date
-        qs = self.filter_queryset(self.get_queryset())
+        # get_queryset() có prefetch_related (tasks, documents…) → .iterator() không chunk_size ném lỗi
+        # trên Django 5. Thống kê chỉ cần vị trí + nhân viên nên bỏ prefetch.
+        qs = (
+            self.filter_queryset(self.get_queryset())
+            .prefetch_related(None)
+            .select_related('position', 'employee')
+        )
 
         total = qs.count()
         quit_within_3 = 0
@@ -8448,7 +8488,7 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
         per_position = {}
 
         today = date.today()
-        for ob in qs.iterator():
+        for ob in qs.iterator(chunk_size=500):
             position_title = ob.position.title if ob.position else 'Khác'
             per_position[position_title] = per_position.get(position_title, 0) + 1
 
@@ -8663,11 +8703,12 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def generate_employee_token(self, request, pk=None):
         """
-        Tạo token cho nhân viên để điền thông tin
-        POST /api-hrm/onboardings/{id}/generate-employee-token/
-        """
-        import secrets
+        Lấy / tạo link cho nhân viên để điền thông tin
+        POST /api-hrm/onboardings/{id}/generate_employee_token/   (body {"force": true} để bắt buộc tạo link mới)
 
+        Link còn hạn thì giữ nguyên token (gia hạn 2 ngày) — không làm chết link đã gửi qua email / Zalo.
+        Chỉ tạo token mới khi chưa có / hết hạn, khi đổi từ link tự cập nhật hồ sơ, hoặc force.
+        """
         onboarding = self.get_object()
 
         if onboarding.employee_info_completed:
@@ -8676,22 +8717,28 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
                 'message': 'Nhân viên đã hoàn thành việc điền thông tin. Không thể tạo lại link.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        # Tạo token mới (token onboarding thường, không phải link tự cập nhật hồ sơ)
+        force = str(request.data.get('force') or request.query_params.get('force') or '').lower() in ('1', 'true', 'yes')
+        # Token onboarding thường, không phải link tự cập nhật hồ sơ -> đổi loại thì phải tạo token mới.
         if onboarding.is_self_update:
             onboarding.is_self_update = False
             onboarding.save(update_fields=['is_self_update'])
-        token = onboarding.generate_employee_token()
+            force = True
+        if force:
+            token, created = onboarding.generate_employee_token(), True
+        else:
+            token, created = onboarding.ensure_employee_token()
 
-        # Lấy URL form
         employee_form_url = onboarding.get_employee_form_url()
-        
+
         return Response({
             'success': True,
-            'message': 'Đã tạo link cho nhân viên',
+            'message': 'Đã tạo link cho nhân viên' if created
+                       else 'Link đã gửi cho nhân viên vẫn dùng được (đã gia hạn thêm 2 ngày)',
             'data': {
                 'token': token,
                 'employee_form_url': employee_form_url,
-                'expires_at': onboarding.token_expires_at
+                'expires_at': onboarding.token_expires_at,
+                'reused': not created,
             }
         })
 
@@ -8699,14 +8746,13 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
     def send_employee_email(self, request, pk=None):
         """
         Gửi email cho nhân viên với link điền thông tin
-        POST /api-hrm/onboardings/{id}/send-employee-email/
+        POST /api-hrm/onboardings/{id}/send_employee_email/
         """
-        
+
         onboarding = self.get_object()
-        
-        # Tạo token nếu chưa có
-        if not onboarding.employee_token:
-            onboarding.generate_employee_token()
+
+        # Link còn hạn thì giữ nguyên (gia hạn); chưa có / hết hạn thì tạo mới — không gửi link đã chết.
+        onboarding.ensure_employee_token()
         
         employee_form_url = onboarding.get_employee_form_url()
         
@@ -9622,7 +9668,18 @@ class EmployeeOnboardingFormViewSet(viewsets.GenericViewSet):
                 'errors': serializer.errors
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        updated_onboarding = serializer.save()
+        # Cả lần submit trong 1 transaction: update() đánh dấu "đã hoàn thành" TRƯỚC khi chép sang hồ sơ
+        # nhân viên / tải file — bước sau lỗi thì huỷ luôn cờ đó, không để form bị khoá mà hồ sơ vẫn trống.
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        try:
+            with transaction.atomic():
+                updated_onboarding = serializer.save()
+        except DRFValidationError as exc:
+            return Response({
+                'success': False,
+                'errors': exc.detail,
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         # status DRAFT -> IN_PROGRESS đã được handle bên trong serializer.update()
         # qua start_process() (single source of truth). Không cần raw bump nữa.
@@ -10145,12 +10202,15 @@ def _read_three_digits_vn(n: int, full: bool) -> str:
 
 
 def _parse_vnd_amount(value) -> int:
-    """Parse tiền VNĐ về int, chấp nhận chuỗi có dấu chấm/phẩy ngăn cách ("6.000.000")."""
+    """Parse tiền VNĐ về int, chấp nhận chuỗi có dấu chấm/phẩy ngăn cách và đơn vị ("6.000.000 VNĐ").
+    Phần lẻ 1-2 chữ số ở cuối ("13000000.00", "8.000.000,50") là số thập phân → bỏ, không ghép vào phần nguyên."""
+    from decimal import Decimal
     if value is None or value == '':
         return 0
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float, Decimal)):
         return int(value)
-    digits = re.sub(r'[^\d]', '', str(value))
+    text = re.sub(r'[.,]\d{1,2}\s*$', '', re.sub(r'[^\d.,]+$', '', str(value).strip()))
+    digits = re.sub(r'[^\d]', '', text)
     return int(digits) if digits else 0
 
 
@@ -10354,6 +10414,7 @@ class EmployeeContractViewSet(viewsets.ModelViewSet):
 
     def _build_placeholders(self, contract):
         """Trả về dict placeholder mặc định từ thông tin nhân viên và hợp đồng."""
+        from .money_format import format_vnd
         employee = contract.employee
         probation_month1, probation_month2 = self.PROBATION_RATE_MONTHS.get(
             employee.probation_rate, (None, None)
@@ -10415,7 +10476,8 @@ class EmployeeContractViewSet(viewsets.ModelViewSet):
             ),
             '{{ty_le_luong_thang_dau}}': f"{probation_month1}%" if probation_month1 else '',
             '{{ty_le_luong_thang_hai}}': f"{probation_month2}%" if probation_month2 else '',
-            '{{luong_co_ban}}': f"{int(employee.basic_salary):,}" if employee.basic_salary else '',
+            # Dấu chấm hàng nghìn kiểu VN ("13.000.000"); đơn vị "đồng" do mẫu hợp đồng tự ghi.
+            '{{luong_co_ban}}': format_vnd(employee.basic_salary) if employee.basic_salary else '',
             '{{luong_co_ban_bang_chu}}': _amount_to_vietnamese_words(employee.basic_salary),
             '{{loai_hop_dong}}': contract.get_contract_type_display(),
             '{{loai_hop_dong_nv}}': employee.contract_type or '',

@@ -434,13 +434,14 @@ export const onboardingService = {
   // ========== Token & Email Actions ==========
 
   /**
-   * Tạo token cho nhân viên
+   * Lấy link điền thông tin cho nhân viên: link còn hạn thì BE giữ nguyên (gia hạn), `force` để bắt buộc tạo link mới.
    */
   generateToken: async (
-    id: number
-  ): Promise<{ success: boolean; message: string; data: { token: string; expires_at: string; employee_form_url: string } }> => {
-    const response: AxiosResponse<{ success: boolean; message: string; data: { token: string; expires_at: string; employee_form_url: string } }> =
-      await managementApi.post(`/api-hrm/onboardings/${id}/generate_employee_token/`);
+    id: number,
+    force = false
+  ): Promise<{ success: boolean; message: string; data: { token: string; expires_at: string; employee_form_url: string; reused?: boolean } }> => {
+    const response: AxiosResponse<{ success: boolean; message: string; data: { token: string; expires_at: string; employee_form_url: string; reused?: boolean } }> =
+      await managementApi.post(`/api-hrm/onboardings/${id}/generate_employee_token/`, force ? { force: true } : {});
     return response.data;
   },
 
@@ -451,7 +452,12 @@ export const onboardingService = {
     id: number
   ): Promise<{ success: boolean; message: string }> => {
     const response: AxiosResponse<{ success: boolean; message: string }> =
-      await managementApi.post(`/api-hrm/onboardings/${id}/send-employee-email/`);
+      await managementApi.post(`/api-hrm/onboardings/${id}/send_employee_email/`);
+    // BE trả 200 kèm success:false khi gửi Gmail lỗi → coi là lỗi để nơi gọi không báo nhầm "đã gửi".
+    if (response.data?.success === false) {
+      const message = response.data.message || 'Gửi email thất bại.';
+      throw Object.assign(new Error(message), { response: { status: 200, data: { message, detail: message } } });
+    }
     return response.data;
   },
   /**
