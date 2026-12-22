@@ -33,7 +33,7 @@ This Django project has been successfully integrated with Django REST Framework 
 | `/api/users/token/` | POST | Obtain JWT token pair | No |
 | `/api/users/token/refresh/` | POST | Refresh access token | No |
 | `/api/users/token/verify/` | POST | Verify token validity | No |
-| `/api/users/register/` | POST | Register new user | No |
+| `/api/users/register/` | — | Đã gỡ: luôn trả 410 (tài khoản do HCNS tạo) | No |
 | `/api/users/profile/` | GET | Get user profile | Yes |
 | `/api/users/info/` | GET | Public API information | No |
 
@@ -48,17 +48,7 @@ This Django project has been successfully integrated with Django REST Framework 
 
 ### 1. User Registration
 
-```bash
-curl -X POST http://127.0.0.1:8000/api/users/register/ \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "newuser",
-    "email": "newuser@example.com",
-    "password": "securepassword123",
-    "first_name": "New",
-    "last_name": "User"
-  }'
-```
+Đã gỡ: `/api/users/register/` (và `forgot-password/`, `verify-otp/`, `reset-password/`) trả 410 cho mọi method, không cấp token. Tài khoản do HCNS tạo; quên mật khẩu dùng `POST /api-hrm/forgot-password/`.
 
 ### 2. Obtain JWT Tokens
 

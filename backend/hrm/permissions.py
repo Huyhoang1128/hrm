@@ -1,4 +1,4 @@
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
 class IsSuperUser(BasePermission):
@@ -18,3 +18,16 @@ class IsAdminOrHR(BasePermission):
             return False
         from users.utils import get_user_role
         return get_user_role(user) in ('admin', 'hr')
+
+
+class IsAdminOrHROrReadOnly(BasePermission):
+    """Đọc (GET/HEAD/OPTIONS): mọi người đã đăng nhập; ghi: chỉ Admin hoặc HCNS (như IsAdminOrHR)."""
+    message = IsAdminOrHR.message
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return IsAdminOrHR().has_permission(request, view)

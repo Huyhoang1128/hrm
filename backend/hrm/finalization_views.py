@@ -1206,6 +1206,45 @@ class FinalizeDepartmentAttendanceView(APIView):
         )
 
 
+def _scope_finalization_employees(request, employees_qs, department_id=None):
+    """Phạm vi nhân viên người gọi được xem ở trang Chốt công — dùng CHUNG cho danh
+    sách (WorkFinalizationListView) và file Excel (WorkFinalizationExportExcelView) để
+    file xuất ra không bao giờ rộng hơn những gì màn hình cho xem.
+
+    HCNS/Admin: mọi nhân viên (lọc thêm theo department_id nếu có).
+    Người khác: xem bên dưới; department_id chỉ lọc thêm trong tập đã giới hạn.
+    """
+    if not _is_hr_or_admin(request):
+        # Trưởng phòng (is_manager) chỉ được XEM chốt công của nhân viên
+        # đang có mình là "quản lý trực tiếp" (Employee.manager). NV
+        # thường (không phải trưởng phòng) không có quyền xem trang này
+        # -> trả rỗng.
+        #
+        # LƯU Ý: trước đây lọc theo Department.manager ("Trưởng phòng
+        # ban"), nhưng dữ liệu thực tế cho thấy Department.manager hầu
+        # như không được gán (chẩn đoán qua diagnose_manager_scope) —
+        # cấu trúc báo cáo thật nằm ở Employee.manager, nên đổi sang
+        # dùng field này (chỉ cấp dưới TRỰC TIẾP, không đệ quy). Vì
+        # phạm vi giờ không còn gắn với 1 phòng ban cụ thể,
+        # department_id (nếu client vẫn gửi) chỉ đóng vai trò lọc thêm
+        # trong tập nhân viên đã được giới hạn — không thể lộ dữ liệu
+        # ngoài phạm vi được phép dù giá trị gửi lên là gì.
+        request_employee = Employee.objects.filter(
+            user=request.user
+        ).select_related('position').first()
+        allowed_employee_ids = []
+        if request_employee and request_employee.position and request_employee.position.is_management:
+            allowed_employee_ids = list(
+                Employee.objects.filter(manager=request_employee).values_list('id', flat=True)
+            )
+        employees_qs = employees_qs.filter(id__in=allowed_employee_ids)
+        if department_id:
+            employees_qs = employees_qs.filter(department_id=department_id)
+    elif department_id:
+        employees_qs = employees_qs.filter(department_id=department_id)
+    return employees_qs
+
+
 class WorkFinalizationListView(APIView):
     """
     GET /hrm/work-finalization/
@@ -1275,34 +1314,7 @@ class WorkFinalizationListView(APIView):
                 Q(employee_id__icontains=search) | Q(full_name__icontains=search)
             )
 
-        if not _is_hr_or_admin(request):
-            # Trưởng phòng (is_manager) chỉ được XEM chốt công của nhân viên
-            # đang có mình là "quản lý trực tiếp" (Employee.manager). NV
-            # thường (không phải trưởng phòng) không có quyền xem trang này
-            # -> trả rỗng.
-            #
-            # LƯU Ý: trước đây lọc theo Department.manager ("Trưởng phòng
-            # ban"), nhưng dữ liệu thực tế cho thấy Department.manager hầu
-            # như không được gán (chẩn đoán qua diagnose_manager_scope) —
-            # cấu trúc báo cáo thật nằm ở Employee.manager, nên đổi sang
-            # dùng field này (chỉ cấp dưới TRỰC TIẾP, không đệ quy). Vì
-            # phạm vi giờ không còn gắn với 1 phòng ban cụ thể,
-            # department_id (nếu client vẫn gửi) chỉ đóng vai trò lọc thêm
-            # trong tập nhân viên đã được giới hạn — không thể lộ dữ liệu
-            # ngoài phạm vi được phép dù giá trị gửi lên là gì.
-            request_employee = Employee.objects.filter(
-                user=request.user
-            ).select_related('position').first()
-            allowed_employee_ids = []
-            if request_employee and request_employee.position and request_employee.position.is_management:
-                allowed_employee_ids = list(
-                    Employee.objects.filter(manager=request_employee).values_list('id', flat=True)
-                )
-            employees_qs = employees_qs.filter(id__in=allowed_employee_ids)
-            if department_id:
-                employees_qs = employees_qs.filter(department_id=department_id)
-        elif department_id:
-            employees_qs = employees_qs.filter(department_id=department_id)
+        employees_qs = _scope_finalization_employees(request, employees_qs, department_id)
 
         employees_qs = employees_qs.order_by("employee_id")
 
@@ -2104,8 +2116,9 @@ class WorkFinalizationExportExcelView(APIView):
         if employee_code:
             employees_qs = employees_qs.filter(employee_id=employee_code)
 
-        if department_id:
-            employees_qs = employees_qs.filter(department_id=department_id)
+        # Cùng phạm vi với danh sách chốt công — không lọc thì nhân viên bất kỳ tải
+        # được Excel chốt công (số công, tiền phạt) của cả công ty.
+        employees_qs = _scope_finalization_employees(request, employees_qs, department_id)
 
         employees_qs = employees_qs.order_by("employee_id")
 

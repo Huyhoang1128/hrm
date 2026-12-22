@@ -13,7 +13,7 @@ from rest_framework import serializers
 from employee.models import Employee
 from .attendance_models import OnlineWorkRequest
 from .event_models import EmployeeEvent
-from .models import _is_hr, is_senior_manager
+from .models import _is_hr, is_senior_manager, validate_create_request_status
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -256,6 +256,10 @@ class RegistrationRequestCreateSerializer(serializers.Serializer):
         if not Employee.objects.filter(id=value).exists():
             raise serializers.ValidationError(f"Employee with ID {value} does not exist")
         return value
+
+    def validate_status(self, value):
+        # Đơn mới chỉ ở Nháp / Chờ duyệt — không nhận "APPROVED" từ client.
+        return validate_create_request_status(value)
 
     # Số giờ tăng ca tối đa mỗi ngày (không tính giờ nghỉ trưa)
     MAX_OVERTIME_HOURS_PER_DAY = 8.0
@@ -802,6 +806,10 @@ class OnlineWorkEventCreateSerializer(serializers.Serializer):
         if not Employee.objects.filter(id=value).exists():
             raise serializers.ValidationError(f"Employee with ID {value} does not exist")
         return value
+
+    def validate_status(self, value):
+        # Đơn mới chỉ ở Nháp / Chờ duyệt — không nhận "APPROVED" từ client.
+        return validate_create_request_status(value)
 
     def create(self, validated_data):
         employee = Employee.objects.get(id=validated_data["employee_id"])

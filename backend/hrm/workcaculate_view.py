@@ -62,7 +62,32 @@ class MonthlyWorkCreditsAPIView(APIView):
                 {'error': 'Month and year must be valid integers'},
                 status=status.HTTP_400_BAD_REQUEST
             )
-        
+
+        # Phạm vi xem: HCNS/Admin như cũ; người khác chỉ chính mình, cấp dưới
+        # (can_view_employee_attendance) hoặc phòng mình làm trưởng phòng; không truyền
+        # gì -> chính mình (không thì nhân viên bất kỳ xem được công cả công ty).
+        from .models import _is_hr_or_admin_broad, can_view_employee_attendance
+        viewer = Employee.objects.filter(user=request.user).select_related('department', 'position').first()
+        if not _is_hr_or_admin_broad(request.user, viewer):
+            forbidden = Response(
+                {'error': 'Bạn không có quyền xem công của nhân viên / phòng ban này.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+            if viewer is None:
+                return forbidden
+            if employee_id:
+                if not str(employee_id).isdigit():
+                    return forbidden
+                target = Employee.objects.select_related('department').filter(id=int(employee_id)).first()
+                if target is not None and not can_view_employee_attendance(request.user, viewer, target):
+                    return forbidden
+            elif department_id:
+                if not str(department_id).isdigit() or not Department.objects.filter(
+                        id=int(department_id), manager=viewer).exists():
+                    return forbidden
+            else:
+                employee_id = str(viewer.id)
+
         # Build date range
         start_date = datetime(year, month, 1).date()
         if month == 12:

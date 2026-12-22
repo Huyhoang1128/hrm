@@ -1,10 +1,11 @@
-"""Đổi / đặt lại mật khẩu ở /api/users/ dùng chung chính sách AUTH_PASSWORD_VALIDATORS (validate_password)."""
+"""Đổi mật khẩu ở /api/users/ dùng chung chính sách AUTH_PASSWORD_VALIDATORS (validate_password).
+
+Đặt lại mật khẩu qua /api/users/reset-password/ (luồng OTP cũ) đã gỡ — xem test_retired_public_auth.py."""
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 CHANGE_URL = '/api/users/change-password/'
-RESET_URL = '/api/users/reset-password/'
 STRONG = 'Hoa-Mai-2026-xyz'
 
 
@@ -51,24 +52,3 @@ class ChangePasswordPolicyTests(TestCase):
     def test_follows_configured_min_length(self):
         self.assertEqual(self._post(STRONG).status_code, 400)
         self.assertEqual(self._post(STRONG + '-dai-hon-nua').status_code, 200)
-
-
-class ResetPasswordPolicyTests(TestCase):
-    def setUp(self):
-        self.user = User.objects.create_user(username='0900000001', password='Old-Pass-2026')
-        self.client = APIClient()
-        session = self.client.session
-        session['reset_token_0900000001'] = 'tok-123'
-        session.save()
-
-    def test_weak_password_rejected(self):
-        response = self.client.post(RESET_URL, {'reset_token': 'tok-123', 'new_password': 'abc123'}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.user.refresh_from_db()
-        self.assertTrue(self.user.check_password('Old-Pass-2026'))
-
-    def test_strong_password_accepted(self):
-        response = self.client.post(RESET_URL, {'reset_token': 'tok-123', 'new_password': STRONG}, format='json')
-        self.assertEqual(response.status_code, 200, response.data)
-        self.user.refresh_from_db()
-        self.assertTrue(self.user.check_password(STRONG))

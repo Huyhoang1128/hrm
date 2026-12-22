@@ -52,6 +52,7 @@ class OnlineWorkDeadlineExceptionBypassTests(SimpleTestCase):
         )
 
         with patch("hrm.registration_views.OnlineWorkRequestViewSet.assert_not_locked", return_value=None), \
+             patch("hrm.models.create_request_for_other_denied", return_value=None), \
              patch("hrm.registration_views.Employee") as mock_employee_cls, \
              patch("hrm.registration_views._is_hr", return_value=False), \
              patch("hrm.registration_views.OnlineWorkRequestViewSet._get_approver", return_value=None), \

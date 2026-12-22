@@ -724,7 +724,7 @@ class LeaveViolationReportView(APIView):
         # Dòng HCNS tự áp phạt mà hệ thống không sinh ra (ví dụ bấm từ tab cảnh
         # báo mốc 3 giờ, hoặc dòng đã bị loại vì có mở khoá) vẫn phải hiện ra —
         # nếu không thì bấm "Áp phạt" xong chẳng thấy gì.
-        rows += self._rows_from_apply_overrides(rows, overrides)
+        rows += self._rows_from_apply_overrides(rows, overrides, dept_id, emp_ids)
         self._assign_penalties(rows, effective_date, overrides)
 
         # Lọc SAU khi đã tính phạt: các bước gộp đơn/gộp ngày liền nhau cần
@@ -849,13 +849,17 @@ class LeaveViolationReportView(APIView):
             "employee_name": ev.employee.full_name,
         }
 
-    def _rows_from_apply_overrides(self, rows, overrides):
+    def _rows_from_apply_overrides(self, rows, overrides, dept_id=None, emp_ids=None):
         """Sinh dòng cho các lần HCNS bấm "Áp phạt" mà hệ thống không tự sinh.
 
         Cần vì HCNS bấm áp phạt từ các tab CẢNH BÁO (tạo đơn quá hạn, mở khoá
         quá mốc 3 giờ) — những dòng đó hoặc vốn không ra tiền, hoặc đã bị loại
         khỏi bảng (ví dụ ngày có "Mở khoá đặc biệt" bị bỏ qua hoàn toàn). Không
         sinh lại thì bấm xong chẳng thấy gì, HCNS tưởng nút hỏng.
+
+        Lọc theo `dept_id` / `emp_ids` GIỐNG các nguồn khác của compute_rows (theo
+        nhân viên của dòng, phòng ban hiện tại) — nếu không, dòng áp phạt tay hiện
+        cho MỌI người xem báo cáo và lọc phòng ban vẫn lẫn phòng khác.
         """
         existing = {
             (r.get("employee_id"), r.get("event_date"), r.get("violation_code"))
@@ -864,14 +868,16 @@ class LeaveViolationReportView(APIView):
         missing = [
             (key, ov) for key, ov in (overrides or {}).items()
             if ov.action == "apply" and key not in existing
+            and (emp_ids is None or key[0] in emp_ids)
         ]
         if not missing:
             return []
 
+        emp_qs = Employee.objects.filter(id__in={k[0] for k, _ in missing})
+        if dept_id:
+            emp_qs = emp_qs.filter(department_id=dept_id)
         emps = {
-            e.id: e for e in Employee.objects
-            .filter(id__in={k[0] for k, _ in missing})
-            .select_related("department", "manager", "manager__department")
+            e.id: e for e in emp_qs.select_related("department", "manager", "manager__department")
         }
         out = []
         for (emp_id, date_iso, code), ov in missing:

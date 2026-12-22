@@ -5,10 +5,7 @@ Contains only HRM-relevant views (no CRM-specific views).
 import logging
 import os
 import requests
-import secrets
-import time
 
-from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection
@@ -20,7 +17,6 @@ from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
@@ -145,66 +141,35 @@ class UserProfileView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-class UserRegistrationView(APIView):
+RETIRED_PUBLIC_AUTH_MESSAGE = (
+    'Chức năng này đã ngừng. Quên mật khẩu: dùng "Quên mật khẩu" ở trang đăng nhập HRM '
+    '(mật khẩu mới gửi về email) hoặc liên hệ phòng Nhân sự.'
+)
+
+
+class RetiredPublicAuthView(APIView):
     """
-    User registration view (public endpoint)
+    Các API công khai cũ — ĐÃ GỠ, giữ đường dẫn để client cũ nhận 410 kèm hướng dẫn thay vì 404:
+      /api/users/register/          tự đăng ký tài khoản và nhận token ngay (HRM: tài khoản do HCNS tạo)
+      /api/users/forgot-password/   ┐ quên mật khẩu bằng OTP qua SĐT — chưa có dịch vụ gửi OTP, mã cũ là
+      /api/users/verify-otp/        │ hằng số và verify-otp trả access token thật của tài khoản
+      /api/users/reset-password/    ┘
+    Mọi method trả 410, không xác thực, không cấp token, không tạo / đổi gì; ghi log cảnh báo để biết client
+    nào còn gọi. Quên mật khẩu: POST /api-hrm/forgot-password/ (mật khẩu mới gửi về email) hoặc HCNS đặt lại
+    (employees/<id>/reset-password/).
     """
     permission_classes = [AllowAny]
+    authentication_classes = []
 
-    def post(self, request):
-        username = request.data.get('username')
-        email = request.data.get('email')
-        password = request.data.get('password')
-        first_name = request.data.get('first_name', '')
-        last_name = request.data.get('last_name', '')
+    def _gone(self, request, *args, **kwargs):
+        logger.warning('Gọi API đã gỡ %s %s từ %s', request.method, request.path,
+                       request.META.get('HTTP_X_FORWARDED_FOR') or request.META.get('REMOTE_ADDR'))
+        return Response({
+            'success': False,
+            'error': RETIRED_PUBLIC_AUTH_MESSAGE,
+        }, status=status.HTTP_410_GONE)
 
-        if not username or not email or not password:
-            return Response({
-                'success': False,
-                'error': 'Tên đăng nhập, email và mật khẩu là bắt buộc'
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        if User.objects.filter(username=username).exists():
-            return Response({
-                'success': False,
-                'error': 'Tên đăng nhập đã tồn tại'
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        if User.objects.filter(email=email).exists():
-            return Response({
-                'success': False,
-                'error': 'Email này đã được sử dụng'
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            user = User.objects.create_user(
-                username=username,
-                email=email,
-                password=password,
-                first_name=first_name,
-                last_name=last_name
-            )
-
-            refresh = RefreshToken.for_user(user)
-
-            return Response({
-                'success': True,
-                'message': 'Đăng ký thành công',
-                'user_id': user.id,
-                'username': user.username,
-                'email': user.email,
-                'tokens': {
-                    'refresh': str(refresh),
-                    'access': str(refresh.access_token),
-                }
-            }, status=status.HTTP_201_CREATED)
-
-        except Exception as e:
-            logger.error(f"Error in user registration: {str(e)}")
-            return Response({
-                'success': False,
-                'error': f'Đăng ký thất bại: {str(e)}'
-            }, status=status.HTTP_400_BAD_REQUEST)
+    get = post = put = patch = delete = _gone
 
 
 class PublicInfoView(APIView):
@@ -217,7 +182,6 @@ class PublicInfoView(APIView):
         return Response({
             'message': 'Welcome to HRM API',
             'available_endpoints': {
-                'user_registration': '/api/users/register/',
                 'token_obtain': '/api/token/',
                 'token_refresh': '/api/token/refresh/',
                 'token_verify': '/api/token/verify/',
@@ -303,184 +267,6 @@ class ChangePasswordView(APIView):
             logger.error(f"Error changing password for user {request.user.username}: {str(e)}")
             return Response({
                 'error': f'Lỗi khi thay đổi mật khẩu: {str(e)}'
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-
-# Luồng quên mật khẩu bằng OTP qua SĐT (/api/users/forgot-password/ + verify-otp/ + reset-password/)
-# TẮT: chưa có dịch vụ gửi OTP, mã cũ là hằng số "8888" và verify-otp trả về ACCESS TOKEN thật của
-# tài khoản -> ai biết SĐT (username) là đăng nhập được tài khoản đó. Web không dùng luồng này (web
-# dùng /api-hrm/forgot-password/). Bật lại chỉ khi có OTP ngẫu nhiên gửi thật + không trả access token.
-OTP_PASSWORD_RESET_DISABLED_MESSAGE = (
-    'Chức năng đặt lại mật khẩu qua OTP chưa được bật. Vui lòng liên hệ phòng Nhân sự để được cấp lại mật khẩu.'
-)
-
-
-def _otp_reset_disabled_response():
-    return Response({'error': OTP_PASSWORD_RESET_DISABLED_MESSAGE}, status=status.HTTP_410_GONE)
-
-
-class ForgotPasswordView(APIView):
-    """
-    (ĐÃ TẮT — xem OTP_PASSWORD_RESET_DISABLED_MESSAGE) Bắt đầu quên mật khẩu bằng OTP qua SĐT.
-    """
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        return _otp_reset_disabled_response()
-
-    def _legacy_post(self, request):  # giữ để tham khảo khi làm OTP thật; không được gọi
-        try:
-            phone_number = request.data.get('phone_number')
-
-            if not phone_number:
-                return Response({
-                    'error': 'Số điện thoại là bắt buộc'
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-            if not phone_number.isdigit() or len(phone_number) < 10:
-                return Response({
-                    'error': 'Số điện thoại không hợp lệ'
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-            try:
-                user = User.objects.get(username=phone_number)
-            except User.DoesNotExist:
-                return Response({
-                    'error': 'Không tìm thấy tài khoản với số điện thoại này'
-                }, status=status.HTTP_404_NOT_FOUND)
-
-            otp_code = "8888"
-            logger.info(f"Forgot password OTP for {phone_number}: {otp_code}")
-
-            request.session[f'otp_{phone_number}'] = otp_code
-            request.session[f'otp_expiry_{phone_number}'] = time.time() + 600  # 10 minutes
-
-            return Response({
-                'success': True,
-                'message': 'OTP đã được gửi thành công'
-            }, status=status.HTTP_200_OK)
-
-        except Exception as e:
-            logger.error(f"Error in forgot password: {str(e)}")
-            return Response({
-                'error': f'Lỗi khi gửi OTP: {str(e)}'
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-
-class VerifyOTPView(APIView):
-    """
-    (ĐÃ TẮT — xem OTP_PASSWORD_RESET_DISABLED_MESSAGE) Xác thực OTP. Bản cũ so với hằng số "8888" và
-    trả về access token thật của tài khoản.
-    """
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        return _otp_reset_disabled_response()
-
-    def _legacy_post(self, request):  # giữ để tham khảo khi làm OTP thật; không được gọi
-        try:
-            phone_number = request.data.get('phone_number')
-            otp_code = request.data.get('otp_code')
-
-            if not phone_number or not otp_code:
-                return Response({
-                    'error': 'Số điện thoại và mã OTP là bắt buộc'
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-            try:
-                user = User.objects.get(username=phone_number)
-            except User.DoesNotExist:
-                return Response({
-                    'error': 'Không tìm thấy tài khoản với số điện thoại này'
-                }, status=status.HTTP_404_NOT_FOUND)
-
-            expected_otp = "8888"
-
-            if otp_code != expected_otp:
-                return Response({
-                    'error': 'Mã OTP không đúng'
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-            refresh = RefreshToken.for_user(user)
-            reset_token = str(refresh.access_token)
-
-            request.session[f'reset_token_{phone_number}'] = reset_token
-            request.session[f'reset_token_expiry_{phone_number}'] = time.time() + 3600  # 1 hour
-
-            if f'otp_{phone_number}' in request.session:
-                del request.session[f'otp_{phone_number}']
-            if f'otp_expiry_{phone_number}' in request.session:
-                del request.session[f'otp_expiry_{phone_number}']
-
-            return Response({
-                'success': True,
-                'reset_token': reset_token
-            }, status=status.HTTP_200_OK)
-
-        except Exception as e:
-            logger.error(f"Error verifying OTP: {str(e)}")
-            return Response({
-                'error': f'Lỗi khi xác thực OTP: {str(e)}'
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-
-class ResetPasswordView(APIView):
-    """
-    API to reset password using reset token.
-    """
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        try:
-            reset_token = request.data.get('reset_token')
-            new_password = request.data.get('new_password')
-
-            if not reset_token or not new_password:
-                return Response({
-                    'error': 'Reset token và mật khẩu mới là bắt buộc'
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-            phone_number = None
-            for key in request.session.keys():
-                if key.startswith('reset_token_') and request.session[key] == reset_token:
-                    phone_number = key.replace('reset_token_', '')
-                    break
-
-            if not phone_number:
-                return Response({
-                    'error': 'Reset token không hợp lệ hoặc đã hết hạn'
-                }, status=status.HTTP_400_BAD_REQUEST)
-
-            try:
-                user = User.objects.get(username=phone_number)
-            except User.DoesNotExist:
-                return Response({
-                    'error': 'Không tìm thấy tài khoản'
-                }, status=status.HTTP_404_NOT_FOUND)
-
-            invalid = _password_policy_errors(new_password, user)
-            if invalid:
-                return invalid
-
-            user.set_password(new_password)
-            user.save()
-
-            if f'reset_token_{phone_number}' in request.session:
-                del request.session[f'reset_token_{phone_number}']
-            if f'reset_token_expiry_{phone_number}' in request.session:
-                del request.session[f'reset_token_expiry_{phone_number}']
-
-            logger.info(f"Password reset for user {user.username} (ID: {user.id})")
-
-            return Response({
-                'success': True,
-                'message': 'Mật khẩu đã được đặt lại thành công'
-            }, status=status.HTTP_200_OK)
-
-        except Exception as e:
-            logger.error(f"Error resetting password: {str(e)}")
-            return Response({
-                'error': f'Lỗi khi đặt lại mật khẩu: {str(e)}'
             }, status=status.HTTP_400_BAD_REQUEST)
 
 

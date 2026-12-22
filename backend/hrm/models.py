@@ -329,6 +329,73 @@ def can_view_employee_attendance(user, viewer_employee, target_employee) -> bool
     return False
 
 
+CREATE_REQUEST_FOR_OTHER_DENIED = (
+    'Bạn chỉ được tạo đơn cho chính mình hoặc nhân viên cấp dưới của mình.'
+)
+
+
+def can_create_request_for(user, viewer_employee, target_employee) -> bool:
+    """True nếu người gọi được TẠO ĐƠN (nghỉ phép, nghỉ không phép, tăng ca, giải trình,
+    làm online…) đứng tên `target_employee`.
+
+    Các API tạo đơn nhận employee_id trong body — phải kiểm, nếu không nhân viên bất kỳ
+    tạo được đơn cho người khác. Được tạo hộ = ai xem được chấm công của người đó
+    (can_view_employee_attendance: chính mình, HCNS/Admin, QLTT / QL cấp 2 / cấp 3,
+    trưởng phòng) + cấp dưới gián tiếp qua QLTT (quản lý của quản lý).
+    """
+    if not target_employee:
+        return False
+    if can_view_employee_attendance(user, viewer_employee, target_employee):
+        return True
+    if viewer_employee is None or not target_employee.manager_id:
+        return False
+    from employee.models import Employee
+    return Employee.objects.filter(pk=target_employee.manager_id, manager_id=viewer_employee.id).exists()
+
+
+def create_request_for_other_denied(request, employee_id):
+    """Gọi ở đầu các API tạo đơn: trả thông báo lỗi (str) nếu người gọi KHÔNG được tạo
+    đơn đứng tên `employee_id`, None nếu được. employee_id rỗng / không phải số / không
+    tồn tại → None, để serializer báo lỗi như cũ."""
+    if employee_id in (None, ''):
+        return None
+    # Đọc số y như serializer (IntegerField nhận cả "12.0") để không lách được bằng
+    # cách gửi employee_id dạng khác.
+    from rest_framework import serializers as drf_serializers
+    try:
+        target_pk = drf_serializers.IntegerField().to_internal_value(employee_id)
+    except drf_serializers.ValidationError:
+        return None
+    from employee.models import Employee
+    viewer = Employee.objects.filter(user=request.user).select_related('position', 'department').first()
+    if viewer is not None and viewer.pk == target_pk:
+        return None
+    target = Employee.objects.select_related('department').filter(pk=target_pk).first()
+    if target is None:
+        return None
+    if can_create_request_for(request.user, viewer, target):
+        return None
+    return CREATE_REQUEST_FOR_OTHER_DENIED
+
+
+# Trạng thái được phép khi TẠO đơn (đăng ký/tăng ca/nghỉ không phép, làm online, giải
+# trình, nghỉ phép). Client gửi "APPROVED" mà lưu nguyên thì có ngay đơn Đã duyệt (được
+# tính công / lương) khi QLTT / HCNS chưa bấm duyệt, bỏ qua cả hạn duyệt. Đơn chỉ thành
+# APPROVED / REJECTED qua API duyệt.
+CREATABLE_REQUEST_STATUSES = ('DRAFT', 'PENDING')
+CREATE_REQUEST_STATUS_DENIED = 'Đơn mới chỉ được tạo ở trạng thái Nháp hoặc Chờ duyệt.'
+
+
+def validate_create_request_status(value):
+    """Dùng trong validate_status() của các serializer TẠO đơn: chuẩn hoá chữ hoa, mặc
+    định PENDING, chỉ nhận CREATABLE_REQUEST_STATUSES."""
+    from rest_framework import serializers as drf_serializers
+    normalized = (value or 'PENDING').strip().upper()
+    if normalized not in CREATABLE_REQUEST_STATUSES:
+        raise drf_serializers.ValidationError(CREATE_REQUEST_STATUS_DENIED)
+    return normalized
+
+
 def get_auto_adjusted_workflow(employee, workflow):
     """Điều chỉnh workflow tự động dựa trên vai trò của người tạo đơn"""
     if not workflow:

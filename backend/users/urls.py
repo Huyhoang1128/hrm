@@ -24,15 +24,17 @@ urlpatterns = [
     path('auth/account/', views.DeleteAccountView.as_view(), name='delete-account'),
 
     # User management endpoints
-    path('register/', views.UserRegistrationView.as_view(), name='user-register'),
+    # Đã gỡ — trả 410 (xem views.RetiredPublicAuthView); tài khoản do HCNS tạo.
+    path('register/', views.RetiredPublicAuthView.as_view(), name='user-register'),
     path('profile/', views.UserProfileView.as_view(), name='user-profile'),
     path('info/', views.PublicInfoView.as_view(), name='public-info'),
 
     # Password management
     path('change-password/', views.ChangePasswordView.as_view(), name='change-password'),
-    path('forgot-password/', views.ForgotPasswordView.as_view(), name='forgot-password'),
-    path('verify-otp/', views.VerifyOTPView.as_view(), name='verify-otp'),
-    path('reset-password/', views.ResetPasswordView.as_view(), name='reset-password'),
+    # Luồng OTP cũ đã gỡ — trả 410 (xem views.RetiredPublicAuthView).
+    path('forgot-password/', views.RetiredPublicAuthView.as_view(), name='forgot-password'),
+    path('verify-otp/', views.RetiredPublicAuthView.as_view(), name='verify-otp'),
+    path('reset-password/', views.RetiredPublicAuthView.as_view(), name='reset-password'),
 
     # Notification endpoints
     path('notifications/send/', SendNotificationView.as_view(), name='send-notification'),
