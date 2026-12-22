@@ -5494,7 +5494,7 @@ class EmployeeOnboardingFormSerializer(serializers.ModelSerializer):
                 employee.gender = employee_gender
                 employee.ethnicity = ethnicity or None
                 employee.nationality = nationality or None
-                employee.birth_place = birth_place or None
+                employee.birth_place = birth_place or ''  # cột NOT NULL — None làm lỗi DB
                 employee.region = region or None
                 employee.block = block or None
                 employee.section = section or None
@@ -5609,13 +5609,16 @@ class EmployeeOnboardingFormSerializer(serializers.ModelSerializer):
 
             # Upload VNEID file: lưu S3 key vào extra_info, đồng thời sync sang
             # Employee nếu đã link. Cover được case employee=None.
+            # Các bước "cố gắng" dưới đây chạy trong savepoint riêng: lỗi DB bị nuốt thì không làm hỏng
+            # transaction của cả lần submit (view bọc atomic).
             if vneid_screenshot_file:
                 try:
                     s3_key = upload_file_to_cloudfly(vneid_screenshot_file, 'vneid_screenshots')
                     _extra['vneid_screenshot'] = s3_key
                     if employee:
                         employee.vneid_screenshot = s3_key
-                        employee.save(update_fields=['vneid_screenshot'])
+                        with transaction.atomic():
+                            employee.save(update_fields=['vneid_screenshot'])
                 except Exception as e:
                     logger.error(f"Failed to upload vneid_screenshot fallback: {str(e)}")
 
@@ -5630,15 +5633,16 @@ class EmployeeOnboardingFormSerializer(serializers.ModelSerializer):
                     s3_key = upload_file_to_cloudfly(citizen_id_file, 'onboarding/documents')
                     # Lưu S3 key trực tiếp vào field citizen_id_file của OnboardingProcess
                     instance.citizen_id_file = s3_key
-                    instance.save(update_fields=['citizen_id_file'])
-                    OnboardingDocument.objects.create(
-                        onboarding_process=instance,
-                        document_name='CCCD (2 mặt)',
-                        document_type='OTHER',
-                        description='File CCCD được upload bởi nhân viên',
-                        file=s3_key,
-                        is_required=True
-                    )
+                    with transaction.atomic():
+                        instance.save(update_fields=['citizen_id_file'])
+                        OnboardingDocument.objects.create(
+                            onboarding_process=instance,
+                            document_name='CCCD (2 mặt)',
+                            document_type='OTHER',
+                            description='File CCCD được upload bởi nhân viên',
+                            file=s3_key,
+                            is_required=True
+                        )
                     logger.info(f"Saved citizen_id_file for {instance.onboarding_code}")
                 except Exception as e:
                     logger.error(f"Failed to save citizen_id_file: {str(e)}")

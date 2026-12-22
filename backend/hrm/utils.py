@@ -54,6 +54,24 @@ def generate_simple_password(length=8):
     return ''.join(random.choice(chars) for _ in range(length))
 
 
+# Key S3 hay được lưu vào FileField có max_length mặc định 100 (vd Employee.vneid_screenshot): key quá dài
+# -> DB báo "value too long". Tên gốc chỉ để dễ đọc (uuid đã bảo đảm không trùng) nên cắt bớt, giữ đuôi file.
+MAX_S3_KEY_LENGTH = 100
+
+
+def _fit_key_filename(name, room):
+    """Tên file (bỏ đường dẫn) cắt còn tối đa `room` ký tự, giữ đuôi file nếu có."""
+    name = os.path.basename((name or '').replace('\\', '/')) or 'file'
+    room = max(room, 8)
+    if len(name) <= room:
+        return name
+    stem, dot, ext = name.rpartition('.')
+    if not dot or not stem or len(ext) > 10:
+        return name[:room]
+    ext = f".{ext}"
+    return stem[:max(room - len(ext), 1)] + ext
+
+
 def upload_file_to_cloudfly(file, folder):
     """
     Upload một file lên Cloudfly S3 và trả về S3 key.
@@ -81,9 +99,9 @@ def upload_file_to_cloudfly(file, folder):
         raise ValueError("File is empty")
 
     timestamp = timezone.now().strftime('%Y%m%d_%H%M%S')
-    unique_filename = f"{uuid.uuid4()}-{file.name}"
     folder = folder.rstrip('/')
-    s3_key = f"{folder}/{timestamp}_{unique_filename}"
+    prefix = f"{folder}/{timestamp}_{uuid.uuid4()}-"
+    s3_key = prefix + _fit_key_filename(file.name, MAX_S3_KEY_LENGTH - len(prefix))
 
     s3_client = boto3.client(
         's3',

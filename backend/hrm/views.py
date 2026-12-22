@@ -9575,7 +9575,18 @@ class EmployeeOnboardingFormViewSet(viewsets.GenericViewSet):
                 'errors': serializer.errors
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        updated_onboarding = serializer.save()
+        # Cả lần submit trong 1 transaction: update() đánh dấu "đã hoàn thành" TRƯỚC khi chép sang hồ sơ
+        # nhân viên / tải file — bước sau lỗi thì huỷ luôn cờ đó, không để form bị khoá mà hồ sơ vẫn trống.
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        try:
+            with transaction.atomic():
+                updated_onboarding = serializer.save()
+        except DRFValidationError as exc:
+            return Response({
+                'success': False,
+                'errors': exc.detail,
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         # status DRAFT -> IN_PROGRESS đã được handle bên trong serializer.update()
         # qua start_process() (single source of truth). Không cần raw bump nữa.
