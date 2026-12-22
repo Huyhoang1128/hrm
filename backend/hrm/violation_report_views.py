@@ -119,7 +119,16 @@ EMPLOYEE_FAULTS = {"NO_REQUEST", "LATE_CREATED", "HALF_DAY_ONLY"}
 # mấy loại đó là phạt đúng những người đã khai báo tử tế. Số đo 01/09–30/10:
 # online_work 35 ngày, FIRST_DAY 17, INCOMPLETE_ATTENDANCE 1 sẽ bị phạt oan.
 # `live` (6 ngày) và `night_shift` đang để nguyên, chờ HCNS quyết.
-NON_COVERING_EVENT_TYPES = ("overtime",)
+NON_COVERING_EVENT_TYPES = (
+    "overtime",
+    # DẤU VẾT DUYỆT, không phải đơn: hệ thống tự sinh một event kiểu này mỗi lần
+    # ai đó duyệt/từ chối (status=None, không có request_code). Để nó che ngày
+    # thì TỪ CHỐI một đơn nghỉ lại làm ngày vắng mặt biến mất khỏi báo cáo — đơn
+    # bị loại vì REJECTED nhưng dấu vết duyệt của chính nó vẫn ở lại. Đơn được
+    # duyệt thật vẫn tự che ngày bằng chính event đơn.
+    "explanation_approval",
+    "request_approval",
+)
 
 # Đơn nửa ngày chỉ che ĐÚNG nửa ngày. Đủ cả 2 buổi mới tương đương đơn cả ngày.
 _HALF_BOTH = frozenset({"MORNING", "AFTERNOON"})
@@ -638,14 +647,9 @@ class LeaveViolationReportView(APIView):
 
         out = []
         seen = set()
-        for a in qs:
-            # CÓ quẹt thẻ (dù chỉ 1 lượt) thì hôm đó có đi làm, không phải nghỉ
-            if a.check_in or a.check_out:
-                continue
-            d = a.event_date
+        for emp, d in self._absent_candidates(qs, first, last):
             if d in holidays:
                 continue
-            emp = a.employee
             # Mặc định nghỉ Chủ nhật -> không cần đơn, không tính lỗi. Chỉ phòng
             # có đi làm Chủ nhật VÀO NGÀY ĐÓ (cờ works_on_sunday, kể cả lịch đổi theo
             # ngày) mới xét Chủ nhật như ngày thường. Trước 2026-10-10 cờ này từng
@@ -655,7 +659,9 @@ class LeaveViolationReportView(APIView):
                 continue
             if emp.start_date and emp.start_date > d:
                 continue
-            if emp.end_date and emp.end_date < d:
+            # end_date là NGÀY ĐẦU TIÊN không còn đi làm -> chính ngày nghỉ việc
+            # không phải "nghỉ không tạo đơn".
+            if emp.end_date and emp.end_date <= d:
                 continue
             key = (emp.id, d)
             if key in seen or key in covered:
@@ -710,6 +716,57 @@ class LeaveViolationReportView(APIView):
                 "had_blocked_attempt": (emp.id, d) in tried_dates,
                 **self._responsible(emp),
             })
+        return out
+
+    @staticmethod
+    def _expected_to_punch(emp):
+        """Người này có thuộc diện phải có mặt (để ngày thiếu chấm công = nghỉ)?
+
+        Có end_date thì xét được (các ngày từ end_date trở đi bị bỏ ở vòng lặp
+        chính). Không có end_date thì chỉ xét người đang ACTIVE: máy chấm công vẫn
+        có thể đẩy lượt quẹt của tài khoản cũ đã nghỉ — không loại thì họ bị tính
+        vắng cả tháng.
+        """
+        if emp.end_date:
+            return True
+        return bool(emp.is_active) and getattr(emp, "employment_status", "ACTIVE") == "ACTIVE"
+
+    @classmethod
+    def _absent_candidates(cls, qs, first, last):
+        """Các cặp (nhân viên, ngày) KHÔNG có lượt quẹt nào — ứng viên "nghỉ".
+
+        Hai nguồn:
+        1. Dòng chấm công có sẵn nhưng rỗng giờ vào/ra (file upload ghi dòng
+           trống cho mọi người).
+        2. Ngày KHÔNG CÓ DÒNG chấm công nào của người đã có chấm công trong kỳ:
+           máy chấm công đẩy lên chỉ tạo dòng khi có người quẹt, nên ngày nghỉ hẳn
+           không có dòng nào. Chỉ xét tới HÔM QUA (hôm nay và tương lai chưa có
+           chấm công).
+        """
+        punched = set()
+        present = set()
+        emps = {}
+        empty = []
+        for a in qs:
+            emps[a.employee_id] = a.employee
+            present.add((a.employee_id, a.event_date))
+            # CÓ quẹt thẻ (dù chỉ 1 lượt, ở bất kỳ dòng nào trong ngày) thì hôm đó
+            # có đi làm, không phải nghỉ.
+            if a.check_in or a.check_out:
+                punched.add((a.employee_id, a.event_date))
+            else:
+                empty.append((a.employee, a.event_date))
+        out = [(emp, d) for emp, d in empty if (emp.id, d) not in punched]
+
+        stop = min(last, timezone.localdate() - _dt.timedelta(days=1))
+        for emp_id, emp in emps.items():
+            if not cls._expected_to_punch(emp):
+                continue
+            d = first
+            while d <= stop:
+                if (emp_id, d) not in present:
+                    out.append((emp, d))
+                d += _dt.timedelta(days=1)
         return out
 
     @staticmethod
@@ -982,10 +1039,18 @@ class LeaveViolationReportView(APIView):
             if code == "NO_REQUEST":
                 d = _pc._as_date(r.get("event_date"))
                 if d:
-                    prev = prev_absent.get(r.get("employee_id"))
-                    if prev and (d - prev).days == 1:
-                        consecutive = True
-                    prev_absent[r.get("employee_id")] = d
+                    # Ngày TRƯỚC mốc hiệu lực không mở được dây: nếu cho mở, đợt
+                    # nghỉ bắt đầu sớm hơn mốc 1 ngày sẽ miễn phạt cả đợt (ngày đầu
+                    # thoát vì "chưa tới hiệu lực", các ngày sau vì "đã tính ở ngày
+                    # đầu đợt"). Vẫn "một dây = một lỗi", ra tiền ở ngày đầu tiên
+                    # NẰM TRONG hiệu lực.
+                    if effective_date is not None and d < effective_date:
+                        prev_absent.pop(r.get("employee_id"), None)
+                    else:
+                        prev = prev_absent.get(r.get("employee_id"))
+                        if prev and (d - prev).days == 1:
+                            consecutive = True
+                        prev_absent[r.get("employee_id")] = d
 
             amount, reason = _pc.decide_penalty(
                 r, effective_date=effective_date,
