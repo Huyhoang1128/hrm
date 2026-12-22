@@ -2585,6 +2585,8 @@ class CompanyAnnouncementSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        # Không chọn phòng ban / vị trí / nhân viên nào = gửi cho tất cả (CompanyAnnouncement.targets_everyone).
+        data['apply_to_all'] = instance.targets_everyone
         if instance.attachment:
             from django.conf import settings as django_settings
             if getattr(django_settings, 'CLOUDFLY_ENABLED', False):
@@ -2702,6 +2704,8 @@ class CompanyAnnouncementListSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        # Không chọn phòng ban / vị trí / nhân viên nào = gửi cho tất cả (CompanyAnnouncement.targets_everyone).
+        data['apply_to_all'] = instance.targets_everyone
         if instance.attachment:
             from django.conf import settings as django_settings
             if getattr(django_settings, 'CLOUDFLY_ENABLED', False):

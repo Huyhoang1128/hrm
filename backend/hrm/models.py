@@ -2977,14 +2977,22 @@ class CompanyAnnouncement(models.Model):
                 return True
         return False
     
+    @property
+    def targets_everyone(self):
+        """Gửi cho mọi người: tích "Áp dụng cho tất cả", HOẶC không chọn phòng ban / vị trí / nhân viên nào
+        (form đăng thông báo không có phần phạm vi → trước đây lưu apply_to_all=False = "gửi cho không ai")."""
+        if self.apply_to_all:
+            return True
+        return not (self.departments.exists() or self.positions.exists() or self.employees.exists())
+
     def should_apply_to_employee(self, employee):
         """Kiểm tra xem thông báo có áp dụng cho nhân viên không"""
         if not self.is_active:
             return False
-        
-        if self.apply_to_all:
+
+        if self.targets_everyone:
             return True
-        
+
         # Kiểm tra phòng ban
         if self.departments.exists() and employee.department in self.departments.all():
             return True

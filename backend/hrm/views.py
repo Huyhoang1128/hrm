@@ -5675,6 +5675,11 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
             extra['created_by'] = Employee.objects.get(user=self.request.user)
         except Employee.DoesNotExist:
             pass
+        # Form đăng thông báo (multipart, không có phần phạm vi) không gửi apply_to_all → DRF hiểu là False.
+        # Không gửi cờ này và cũng không chọn phòng ban / vị trí / nhân viên → gửi cho tất cả.
+        data = self.request.data
+        if 'apply_to_all' not in data and not any(data.get(k) for k in ('departments', 'positions', 'employees')):
+            extra['apply_to_all'] = True
         self._validate_attachment_files()
         attachment = self.request.FILES.get('attachment')
         if attachment and getattr(settings, 'CLOUDFLY_ENABLED', False):
@@ -5760,7 +5765,7 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
 
         if include_company_feed:
             return (
-                announcement.apply_to_all
+                announcement.targets_everyone
                 or announcement.departments.exists()
                 or announcement.positions.exists()
             )
@@ -5848,17 +5853,21 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
                            and (self.request.user.is_staff or self.request.user.is_superuser))
         if self.request.user.is_authenticated and (home_feed or not is_admin_viewer):
             employee = self._get_request_employee()
+            # Không chọn phạm vi nào = gửi cho tất cả (CompanyAnnouncement.targets_everyone).
+            everyone = models.Q(apply_to_all=True) | models.Q(
+                departments__isnull=True, positions__isnull=True, employees__isnull=True,
+            )
             if employee:
                 if home_feed:
                     queryset = queryset.filter(
-                        models.Q(apply_to_all=True)
+                        everyone
                         | models.Q(departments__isnull=False)
                         | models.Q(positions__isnull=False)
                         | models.Q(employees=employee)
                     ).distinct()
                 else:
                     queryset = queryset.filter(
-                        models.Q(apply_to_all=True)
+                        everyone
                         | models.Q(departments=employee.department)
                         | models.Q(positions=employee.position)
                         | models.Q(employees=employee)
@@ -5866,7 +5875,7 @@ class CompanyAnnouncementViewSet(viewsets.ModelViewSet):
             else:
                 if home_feed:
                     queryset = queryset.filter(
-                        models.Q(apply_to_all=True)
+                        everyone
                         | models.Q(departments__isnull=False)
                         | models.Q(positions__isnull=False)
                     ).distinct()
