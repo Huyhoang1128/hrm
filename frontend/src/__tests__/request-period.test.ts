@@ -10,7 +10,9 @@
  * chiều) — đơn sáng bị huỷ 0,4 giây trước khi đơn chiều được tạo.
  */
 import { describe, it, expect } from 'vitest';
-import { requestPeriod, shiftToPeriod, periodsOverlap } from '../utils/requestPeriod';
+import {
+  requestPeriod, shiftToPeriod, periodsOverlap, takenHalves, isMonthlyLeaveRequest, isUnauthorizedAbsenceRequest,
+} from '../utils/requestPeriod';
 
 // Dạng dữ liệu thật của 2 đơn NV80033 ngày 10/10/2026.
 const kpMorning = {
@@ -76,5 +78,37 @@ describe('periodsOverlap', () => {
   it('không rõ buổi của 1 bên thì coi như đụng (giữ cách cũ)', () => {
     expect(periodsOverlap(null, 'MORNING')).toBe(true);
     expect(periodsOverlap('AFTERNOON', null)).toBe(true);
+  });
+});
+
+describe('takenHalves — đơn nghỉ nửa ngày vẫn tạo được buổi còn lại', () => {
+  const kpAfternoonApproved = {
+    event_type: 'UNAUTHORIZED_ABSENCE',
+    status: 'APPROVED',
+    data: { expected_status: 'HALF_DAY', half_day_period: 'AFTERNOON' },
+  };
+
+  it('đã có nghỉ không phép sáng → chỉ chiếm buổi sáng', () => {
+    const halves = takenHalves([kpMorning, leaveAfternoon], isUnauthorizedAbsenceRequest);
+    expect([...halves]).toEqual(['MORNING']);
+  });
+
+  it('sáng + chiều đều có đơn → chiếm đủ 2 buổi', () => {
+    expect(takenHalves([kpMorning, kpAfternoonApproved], isUnauthorizedAbsenceRequest).size).toBe(2);
+  });
+
+  it('đơn cả ngày hoặc không rõ buổi chiếm cả 2 buổi', () => {
+    const fullDay = { event_type: 'unauthorized_absence', status: 'APPROVED', data: { expected_status: 'ABSENT' } };
+    const unknownHalf = { event_type: 'unauthorized_absence', status: 'PENDING', data: { expected_status: 'HALF_DAY' } };
+    expect(takenHalves([fullDay], isUnauthorizedAbsenceRequest).size).toBe(2);
+    expect(takenHalves([unknownHalf], isUnauthorizedAbsenceRequest).size).toBe(2);
+  });
+
+  it('chỉ tính các trạng thái được chọn; đơn huỷ / từ chối không chiếm buổi', () => {
+    const cancelled = { ...kpAfternoonApproved, status: 'CANCELLED' };
+    expect(takenHalves([cancelled], isUnauthorizedAbsenceRequest).size).toBe(0);
+    // Nghỉ phép tháng chỉ xét đơn đã duyệt
+    expect(takenHalves([leaveAfternoon], isMonthlyLeaveRequest, ['APPROVED']).size).toBe(0);
+    expect([...takenHalves([leaveAfternoon], isMonthlyLeaveRequest)]).toEqual(['AFTERNOON']);
   });
 });

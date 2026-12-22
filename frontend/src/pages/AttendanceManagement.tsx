@@ -3,7 +3,10 @@ import { useAuth } from '../contexts/AuthContext';
 import AttendanceCalendar from '../components/AttendanceCalendar';
 import AttendanceView from './AttendanceView';
 import FinalizationLockBanner from '../components/FinalizationLockBanner';
-import { requestPeriod, shiftToPeriod, periodsOverlap, type DayPeriod } from '../utils/requestPeriod';
+import {
+  requestPeriod, shiftToPeriod, periodsOverlap, takenHalves, isMonthlyLeaveRequest, isUnauthorizedAbsenceRequest,
+  type DayPeriod,
+} from '../utils/requestPeriod';
 import { formatDay } from '../utils/dateUtils';
 import {
   attendanceService,
@@ -613,7 +616,13 @@ const AttendanceManagement: React.FC = () => {
     setFirstDayShift(null);
     setUnauthorizedAbsenceIsRange(false);
     setUnauthorizedAbsenceEndDate('');
-    setUnauthorizedAbsenceHalfDayPeriod('full_day');
+    // Ngày đã có đơn nghỉ không phép 1 buổi → chọn sẵn buổi còn lại (chỉ còn buổi đó).
+    const takenKpHalves = takenHalves(selectedDayData?.registrations || [], isUnauthorizedAbsenceRequest);
+    setUnauthorizedAbsenceHalfDayPeriod(
+      takenKpHalves.has('MORNING') && !takenKpHalves.has('AFTERNOON') ? 'afternoon'
+        : takenKpHalves.has('AFTERNOON') && !takenKpHalves.has('MORNING') ? 'morning'
+        : 'full_day'
+    );
     // Move to step 2 for contexts that have sub-reasons (including monthly_leave now)
     if (context && (context === 'explanation' || context === 'registration' || context === 'online_work' || context === 'monthly_leave' || context === 'unauthorized_absence')) {
       setCurrentStep(2);
@@ -3572,15 +3581,12 @@ const AttendanceManagement: React.FC = () => {
                             r.status?.toUpperCase() === 'APPROVED' && 
                             r.event_type?.toUpperCase() === 'ONLINE_WORK'
                           );
-                          const hasApprovedLeave = registrations.some((r: any) =>
-                            r.status?.toUpperCase() === 'APPROVED' &&
-                            r.event_type?.toUpperCase() === 'EXPLANATION' &&
-                            r.data?.explanation_type === 'LEAVE'
-                          );
-                          const hasApprovedUnauthorizedAbsence = registrations.some((r: any) =>
-                            r.status?.toUpperCase() === 'APPROVED' &&
-                            r.event_type?.toUpperCase() === 'UNAUTHORIZED_ABSENCE'
-                          );
+                          // Đơn nghỉ nửa ngày: chỉ ẩn thẻ khi CẢ sáng lẫn chiều đã có đơn — đã có
+                          // đơn một buổi thì vẫn tạo được đơn cùng loại cho buổi còn lại. Nghỉ phép
+                          // tháng chỉ xét đơn đã duyệt (đơn chờ duyệt cùng buổi được ghi đè khi gửi
+                          // lại); nghỉ không phép xét cả đơn chờ duyệt.
+                          const hasApprovedLeave = takenHalves(registrations, isMonthlyLeaveRequest, ['APPROVED']).size >= 2;
+                          const hasApprovedUnauthorizedAbsence = takenHalves(registrations, isUnauthorizedAbsenceRequest).size >= 2;
 
                           const detail = attendanceDetails[0];
                           // Chỉ ẩn thẻ khi KHÔNG còn lý do giải trình nào khả dụng (đã lọc theo
@@ -3899,7 +3905,10 @@ const AttendanceManagement: React.FC = () => {
 
                                   if (isLeave) {
                                     const isLeaveType = rType === 'EXPLANATION' && rExplType === 'LEAVE';
+                                    // Buổi đọc theo half_day_period trước (lý do có thể là ghi chú tự do).
+                                    const period = requestPeriod(r);
                                     return isLeaveType && (
+                                      period === 'FULL_DAY' || period === shiftToPeriod(session) ||
                                       requestReasonMatchesSession(rReason, session) ||
                                       requestReasonMatchesSession(rReason, 'full_day')
                                     );
@@ -5044,6 +5053,17 @@ const AttendanceManagement: React.FC = () => {
                           })()
                         : undefined;
                       const rangeInvalid = unauthorizedAbsenceIsRange && unauthorizedAbsenceEndDate && unauthorizedAbsenceEndDate < startDateStr;
+                      // Đã có đơn nghỉ không phép 1 buổi → chỉ tạo thêm được buổi còn lại.
+                      const takenKpHalves = takenHalves(selectedDayData?.registrations || [], isUnauthorizedAbsenceRequest);
+                      const kpShiftOptions = [
+                        { id: 'morning' as const, label: 'Nghỉ ca sáng' },
+                        { id: 'afternoon' as const, label: 'Nghỉ ca chiều' },
+                        { id: 'full_day' as const, label: 'Nghỉ cả ngày' },
+                      ].filter((shift) =>
+                        takenKpHalves.size === 0 ||
+                        (shift.id === 'morning' && !takenKpHalves.has('MORNING')) ||
+                        (shift.id === 'afternoon' && !takenKpHalves.has('AFTERNOON'))
+                      );
 
                       return (
                         <div className="space-y-3 mb-6 animate-fadeIn">
@@ -5069,12 +5089,13 @@ const AttendanceManagement: React.FC = () => {
                               <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
                                 Chọn ca
                               </p>
+                              {takenKpHalves.size > 0 && (
+                                <p className="text-xs text-amber-700">
+                                  Ngày này đã có đơn nghỉ không phép {takenKpHalves.has('MORNING') ? 'ca sáng' : 'ca chiều'} — chỉ tạo thêm được buổi còn lại.
+                                </p>
+                              )}
                               <div className="flex flex-wrap gap-3">
-                                {[
-                                  { id: 'morning' as const, label: 'Nghỉ ca sáng' },
-                                  { id: 'afternoon' as const, label: 'Nghỉ ca chiều' },
-                                  { id: 'full_day' as const, label: 'Nghỉ cả ngày' },
-                                ].map((shift) => {
+                                {kpShiftOptions.map((shift) => {
                                   const isSelected = unauthorizedAbsenceHalfDayPeriod === shift.id;
                                   return (
                                     <button
