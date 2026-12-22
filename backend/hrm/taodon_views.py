@@ -478,6 +478,60 @@ def _generate_explanation_code(attendance_date=None, explanation_type=None) -> s
     return f"{prefix}-{year_month}-{str(_uuid.uuid4())[:8].upper()}"
 
 
+# Giải trình CHẤM CÔNG giải thích một lần chấm đã xảy ra (đi muộn, về sớm, quên chấm,
+# máy không ghi nhận) nên chỉ hợp lệ cho ngày đã qua hoặc hôm nay. Các loại xin TRƯỚC
+# (Nghỉ phép tháng, Công tác, Ngày đầu làm việc) không nằm trong danh sách này.
+AFTER_THE_FACT_EXPLANATION_TYPES = (
+    ExplanationType.LATE, ExplanationType.EARLY_LEAVE, ExplanationType.LATE_EARLY,
+    ExplanationType.INCOMPLETE_ATTENDANCE, ExplanationType.MACHINE_ERROR,
+)
+
+_LEAVE_PERIOD_LABELS = {'MORNING': 'ca sáng', 'AFTERNOON': 'ca chiều', 'FULL_DAY': 'cả ngày'}
+
+
+def _requested_leave_period(data, is_multiday):
+    """Buổi mà đơn nghỉ phép MỚI chiếm: MORNING / AFTERNOON / FULL_DAY. Nửa ngày mà FE cũ
+    không gửi half_day_period thì đoán theo chữ "chiều" trong lý do — y như bước tính hạn."""
+    if is_multiday or data.get('expected_status') != 'HALF_DAY':
+        return 'FULL_DAY'
+    period = str(data.get('half_day_period') or '').strip().upper()
+    if period in ('MORNING', 'AFTERNOON'):
+        return period
+    return 'AFTERNOON' if 'chiều' in str(data.get('reason', '')).lower() else 'MORNING'
+
+
+def _assert_no_overlapping_leave(employee_id, first_day, last_day, new_period):
+    """Chặn đơn Nghỉ phép tháng đụng buổi với đơn nghỉ phép chờ duyệt / đã duyệt.
+
+    Cả ngày đụng mọi buổi; nửa ngày chỉ đụng đúng buổi đó -> vẫn tạo được nửa còn lại.
+    Đơn nửa ngày cũ chưa lưu buổi coi như chiếm cả ngày (không chắc buổi nào). Đơn nhiều
+    ngày mỗi ngày là 1 event riêng nên quét cả khoảng.
+    """
+    if not (employee_id and first_day and last_day) or last_day < first_day:
+        return
+    existing = EmployeeEvent.objects.filter(
+        employee_id=employee_id,
+        event_type=EmployeeEvent.EventType.EXPLANATION,
+        data__explanation_type=ExplanationType.LEAVE,
+        data__status__in=['PENDING', 'APPROVED'],
+        event_date__gte=first_day,
+        event_date__lte=last_day,
+    )
+    for ev in sorted(existing, key=lambda e: (e.event_date, e.id)):
+        d = ev.data or {}
+        half = str(d.get('half_day_period') or '').strip().upper()
+        period = half if d.get('expected_status') == 'HALF_DAY' and half in ('MORNING', 'AFTERNOON') else 'FULL_DAY'
+        if 'FULL_DAY' in (period, new_period) or period == new_period:
+            hint = '' if period == 'FULL_DAY' else ' — chỉ tạo thêm được nửa ngày còn lại'
+            raise drf_serializers.ValidationError({
+                'attendance_date': (
+                    f"Ngày {ev.event_date:%d/%m/%Y} đã có đơn nghỉ phép {_LEAVE_PERIOD_LABELS[period]} "
+                    f"({d.get('request_code') or 'đang chờ/đã duyệt'}){hint}. "
+                    "Vui lòng sửa đơn đã tạo thay vì tạo đơn mới."
+                )
+            })
+
+
 class ExplanationEventCreateSerializer(drf_serializers.Serializer):
     """Input serializer for POST /api-hrm/attendance-explanations/."""
     employee_id = drf_serializers.IntegerField()
@@ -544,6 +598,19 @@ class ExplanationEventCreateSerializer(drf_serializers.Serializer):
                 raise drf_serializers.ValidationError({
                     'forgot_checkout_time': 'Nhập giờ ra bạn đã chấm thực tế.'})
 
+        # Giải trình chấm công cho ngày CHƯA TỚI là vô nghĩa (chưa có lần chấm nào để
+        # giải trình). Áp cho cả HCNS/Admin tạo hộ.
+        if explanation_type in AFTER_THE_FACT_EXPLANATION_TYPES and attendance_date:
+            today = timezone.localdate()
+            if attendance_date > today:
+                raise drf_serializers.ValidationError({
+                    'attendance_date': (
+                        f"Chỉ giải trình {ExplanationType.DISPLAY.get(explanation_type, '').lower()} cho ngày "
+                        f"đã qua hoặc hôm nay ({today:%d/%m/%Y}) — ngày "
+                        f"{attendance_date:%d/%m/%Y} chưa tới."
+                    )
+                })
+
         # Chặn đơn giải trình vi phạm TRÙNG cùng ngày: mỗi đơn được duyệt hoàn
         # lại tiền phạt của ngày đó, nên 2 đơn trùng từng làm hoàn phạt 2 lần
         # (NV80002 30/09/2026: 2 đơn Đi muộn cách nhau 4 phút -> tổng phạt -50.000đ).
@@ -571,6 +638,13 @@ class ExplanationEventCreateSerializer(drf_serializers.Serializer):
         is_multiday_leave = bool(
             explanation_type == ExplanationType.LEAVE and end_date and end_date != attendance_date
         )
+        # Không cho 2 đơn nghỉ phép đụng cùng buổi (kể cả đơn nhiều ngày) — xét TRƯỚC hạn mức
+        # tháng để người dùng thấy đúng lý do "đã có đơn" thay vì "hết phép".
+        if explanation_type == ExplanationType.LEAVE and attendance_date and employee_id:
+            _assert_no_overlapping_leave(
+                employee_id, attendance_date, end_date if is_multiday_leave else attendance_date,
+                _requested_leave_period(data, is_multiday_leave),
+            )
         if is_multiday_leave:
             if end_date < attendance_date:
                 raise drf_serializers.ValidationError(

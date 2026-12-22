@@ -174,8 +174,37 @@ def _apply_permission_filter(qs, request, target_employee_id=None):
 # SERIALIZER
 # ─────────────────────────────────────────────────────────────────────────────
 
-def serialize_duyet_don_event(event: EmployeeEvent, violation_info: dict = None, monthly_stats_cache: dict = None) -> dict:
-    """Convert an EmployeeEvent to the duyet-don response format."""
+def _co_the_tu_huy(event: EmployeeEvent, d: dict) -> bool:
+    """Chủ đơn có tự huỷ được đơn này không — dùng chung can_owner_self_cancel()
+    với registration_serializers/taodon_views để luật không lệch giữa các màn.
+
+    Loại đơn truyền vào phải khớp loại mở khoá đặc biệt tương ứng; thiếu dữ liệu
+    phụ thì trả False chứ không làm vỡ cả danh sách.
+    """
+    try:
+        from .deadline_exception_models import can_owner_self_cancel
+        if event.event_type == EmployeeEvent.EventType.EXPLANATION:
+            loai = {ExplanationType.LEAVE: "LEAVE",
+                    ExplanationType.BUSINESS_TRIP: "BUSINESS_TRIP"}.get(d.get("explanation_type"))
+        elif event.event_type == EmployeeEvent.EventType.ONLINE_WORK:
+            loai = "ONLINE_WORK"
+        else:
+            loai = (d.get("registration_type")
+                    or {EmployeeEvent.EventType.OVERTIME: "OVERTIME",
+                        EmployeeEvent.EventType.UNAUTHORIZED_ABSENCE: "UNAUTHORIZED_ABSENCE"}.get(event.event_type))
+        return bool(can_owner_self_cancel(event, loai))
+    except Exception:  # noqa: BLE001
+        logger.exception("[duyet-don] Không tính được can_self_cancel cho event %s", event.id)
+        return False
+
+
+def serialize_duyet_don_event(event: EmployeeEvent, violation_info: dict = None, monthly_stats_cache: dict = None,
+                              viewer_employee_id=None) -> dict:
+    """Convert an EmployeeEvent to the duyet-don response format.
+
+    viewer_employee_id: người đang xem — `can_self_cancel` chỉ tính cho đơn của chính
+    họ (đơn người khác luôn False, khỏi tốn truy vấn hạn/mở khoá cho cả trang).
+    """
     d = event.data or {}
     emp = event.employee
     event_type = event.event_type
@@ -201,6 +230,13 @@ def serialize_duyet_don_event(event: EmployeeEvent, violation_info: dict = None,
         "end_date": d.get("end_date") or str(event.event_date),
         "reason": event.explanation or d.get("reason", event.notes or ""),
         "status": status_val,
+        # Chủ đơn có được tự huỷ đơn này không — trang Phê duyệt cũng hiện đơn của
+        # CHÍNH người đang xem, cần cờ này để dựng nút Huỷ.
+        "can_self_cancel": (
+            _co_the_tu_huy(event, d)
+            if viewer_employee_id is None or event.employee_id == viewer_employee_id
+            else False
+        ),
         "direct_manager_approved": d.get("direct_manager_approved", False),
         "hr_approved": d.get("hr_approved", False),
         "approved_by_name": d.get("approved_by_name"),
@@ -392,16 +428,19 @@ class DuyetDonAPIView(APIView):
 
         month = request.query_params.get("month")
         year = request.query_params.get("year")
-        if month and year:
+        # month="0" nghĩa là "Tất cả các tháng" ở frontend — chỉ lọc tháng 1-12.
+        if month and year and str(month).isdigit() and 1 <= int(month) <= 12:
             qs = qs.filter(event_date__year=year, event_date__month=month)
 
         ordering = request.query_params.get("ordering", "-created_at")
         field = ordering.lstrip("-")
         valid_ordering_fields = {"created_at", "updated_at", "event_date"}
+        # Tie-break theo id: nhiều đơn trùng created_at thì thứ tự giữa chúng
+        # không ổn định giữa các lần phân trang.
         if field in valid_ordering_fields:
-            qs = qs.order_by(ordering)
+            qs = qs.order_by(ordering, "-id")
         else:
-            qs = qs.order_by("-created_at")
+            qs = qs.order_by("-created_at", "-id")
 
         return qs
 
@@ -419,6 +458,8 @@ class DuyetDonAPIView(APIView):
 
         from .stats_utils import batch_get_employee_monthly_stats
 
+        # 0 = tài khoản không gắn nhân viên -> không có đơn nào "của mình".
+        viewer_id = Employee.objects.filter(user=request.user).values_list("id", flat=True).first() or 0
         paginator = StandardResultsSetPagination()
         page = paginator.paginate_queryset(qs, request)
         if page is not None:
@@ -434,7 +475,7 @@ class DuyetDonAPIView(APIView):
             ]
             monthly_stats_cache = batch_get_employee_monthly_stats(stats_targets)
             return paginator.get_paginated_response(
-                [serialize_duyet_don_event(e, batch_results.get(e.id), monthly_stats_cache) for e in page]
+                [serialize_duyet_don_event(e, batch_results.get(e.id), monthly_stats_cache, viewer_id) for e in page]
             )
         explanation_events = [e for e in qs if e.event_type == EmployeeEvent.EventType.EXPLANATION]
         batch_results = _batch_get_violation_info(explanation_events) if explanation_events else {}
@@ -443,4 +484,5 @@ class DuyetDonAPIView(APIView):
             if e.event_type in (EmployeeEvent.EventType.EXPLANATION, EmployeeEvent.EventType.ONLINE_WORK)
         ]
         monthly_stats_cache = batch_get_employee_monthly_stats(stats_targets)
-        return Response([serialize_duyet_don_event(e, batch_results.get(e.id), monthly_stats_cache) for e in qs])
+        return Response([serialize_duyet_don_event(e, batch_results.get(e.id), monthly_stats_cache, viewer_id)
+                         for e in qs])

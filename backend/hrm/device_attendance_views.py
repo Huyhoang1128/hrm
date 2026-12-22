@@ -17,6 +17,8 @@ Kết quả ghi DB phải tương đương luồng "Upload chấm công" từ fi
   - lần chấm DUY NHẤT trong ngày xếp vào giờ vào hay giờ ra theo ca
     (lone_punch_is_checkout), như khi upload file
   - đối soát tăng ca ONSITE (reconcile_onsite_overtime) cho ngày đã trọn vẹn
+  - giờ người nhập trên HRM (HCNS sửa tay, giờ trong file upload) KHÔNG bị máy
+    ghi đè — xem MANUAL_FIELDS_KEY
 """
 
 import logging
@@ -50,6 +52,15 @@ MAX_RECORDS_FOR_PAYLOAD_LOGGING = 200
 DUPLICATE_PUNCH_WINDOW = timedelta(minutes=5)
 
 DEVICE_IMPORT_SOURCE = "device_push"
+UPLOAD_IMPORT_SOURCE = "attendance_upload"
+
+# data[MANUAL_FIELDS_KEY]: giờ vào/ra do người nhập trên HRM — HCNS sửa tay
+# (edit_attendance_views.py) hoặc giờ trong file upload. Lượt đẩy từ máy (job hằng
+# ngày quét lại vài ngày gần nhất, realtime khi nhân viên quẹt thêm) KHÔNG ghi đè
+# các trường này, chỉ lưu lượt quẹt và điền ô còn trống. Upload file
+# (upload_serializers) cũng giữ nguyên các trường này và chỉ điền ô còn trống.
+MANUAL_FIELDS_KEY = "manual_fields"
+CHECK_FIELDS = ("check_in", "check_out")
 
 
 def _get_client_ip(request) -> str | None:
@@ -461,13 +472,49 @@ def _sync_legacy_attendance(employee, event_date, check_in, check_out, device_la
     return att
 
 
+def _manual_fields(event, data) -> set[str]:
+    """Trường giờ vào/ra người đã nhập trên HRM — máy không được ghi đè.
+
+    Sửa tay ghi sẵn data[MANUAL_FIELDS_KEY]. Upload file thay cả data: event còn
+    import_source của upload thì giờ nào file có là của HCNS (upload ghi đè máy,
+    không ngược lại); giờ file để trống thì máy điền.
+    """
+    fields = set(data.get(MANUAL_FIELDS_KEY) or [])
+    if data.get("import_source") == UPLOAD_IMPORT_SOURCE:
+        fields.update(f for f in CHECK_FIELDS if getattr(event, f) is not None)
+    return fields
+
+
+def _typed_fields(event, event_date, raw_records) -> set[str]:
+    """Giờ vào/ra đang lưu mà không trùng (theo phút) lượt quẹt nào của máy trong ngày.
+
+    Giờ máy tự tính luôn là 1 lượt quẹt, nên giờ lệch mọi lượt quẹt là do người
+    nhập — kể cả bản sửa cũ chưa có MANUAL_FIELDS_KEY, sửa ngoài form (admin,
+    script) hoặc cờ ghi nhầm ô. Giờ trùng lượt quẹt thì máy vẫn tính lại (gửi lại
+    vẫn chữa được dữ liệu máy cũ, vd quẹt đúp).
+    """
+    punched = set()
+    for r in raw_records:
+        try:
+            dt = _parse_punch_time(r["punch_time"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if dt.date() == event_date:
+            punched.add(dt.strftime("%H:%M"))
+    return {
+        f for f in CHECK_FIELDS
+        if getattr(event, f) is not None and getattr(event, f).strftime("%H:%M") not in punched
+    }
+
+
 def _apply_day_punches(employee, event_date, punches, created_by, lone_punch_caches) -> dict:
     """Ghi các lượt quẹt của 1 nhân viên trong 1 ngày.
 
     Chỉ dùng event từ máy chấm công/upload (checkin_is_valid=None); event chấm
     công qua app mobile (checkin_is_valid=True) không bao giờ bị ghi đè.
     Dedup theo (punch_time, device) trong raw_records nên gửi lại cùng dữ liệu
-    nhiều lần (job hằng ngày quét lại vài ngày gần nhất) là an toàn.
+    nhiều lần (job hằng ngày quét lại vài ngày gần nhất) là an toàn. Giờ người
+    nhập trên HRM (_manual_fields, _typed_fields) giữ nguyên.
 
     Trả {"changed": bool, "new_indexes": set(index record mới được thêm)}.
     """
@@ -508,8 +555,16 @@ def _apply_day_punches(employee, event_date, punches, created_by, lone_punch_cac
             new_indexes.add(p["index"])
 
         # LUÔN tính lại từ toàn bộ raw_records, kể cả khi toàn bản trùng — để
-        # gửi lại là chữa được dữ liệu cũ (vd event do upload file tạo).
+        # gửi lại là chữa được dữ liệu máy cũ — trừ giờ người đã nhập trên HRM.
         check_in, check_out = _derive_check_times(employee, event_date, raw_records, lone_punch_caches)
+        manual_set = set() if created else (
+            _manual_fields(event, data) | _typed_fields(event, event_date, raw_records)
+        )
+        manual = [f for f in CHECK_FIELDS if f in manual_set]
+        if "check_in" in manual:
+            check_in = event.check_in
+        if "check_out" in manual:
+            check_out = event.check_out
         status = _attendance_status(check_in, check_out)
 
         changed = (
@@ -536,6 +591,9 @@ def _apply_day_punches(employee, event_date, punches, created_by, lone_punch_cac
             "status": status,
             "import_source": DEVICE_IMPORT_SOURCE,
         })
+        if manual:
+            # Ghi lại: import_source vừa đổi sang máy, lần sau không còn biết giờ từ upload.
+            data[MANUAL_FIELDS_KEY] = manual
         event.data = data
         event.save()
         return {"changed": True, "new_indexes": new_indexes}

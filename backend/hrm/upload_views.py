@@ -1,4 +1,4 @@
-from rest_framework import viewsets, status
+from rest_framework import serializers, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
@@ -9,9 +9,33 @@ import logging
 
 from .upload_serializers import AttendanceUploadSerializer, AttendanceUploadResponseSerializer
 from .models import AttendanceImportLog, Attendance
+from .serializers import AttendanceImportLogSerializer
 from employee.models import Employee
 
 logger = logging.getLogger(__name__)
+
+
+def import_log_status(log):
+    """'success' | 'failed' | 'pending' — error_log là TextField KHÔNG null (rỗng = không lỗi),
+    nên phải xét chuỗi rỗng chứ không xét `is None` / `__isnull`."""
+    if log.error_log:
+        return 'failed'
+    return 'success' if log.completed_at else 'pending'
+
+
+class AttendanceImportLogListSerializer(AttendanceImportLogSerializer):
+    """Đọc lịch sử import — khớp các trường thật của AttendanceImportLog (kèm status/has_error)."""
+    status = serializers.SerializerMethodField()
+    has_error = serializers.SerializerMethodField()
+
+    class Meta(AttendanceImportLogSerializer.Meta):
+        fields = AttendanceImportLogSerializer.Meta.fields + ['status', 'has_error']
+
+    def get_status(self, obj):
+        return import_log_status(obj)
+
+    def get_has_error(self, obj):
+        return bool(obj.error_log)
 
 
 class AttendanceUploadView(APIView):
@@ -60,8 +84,8 @@ class AttendanceImportLogViewSet(viewsets.ReadOnlyModelViewSet):
     """
     API endpoint for viewing attendance import logs
     """
-    queryset = AttendanceImportLog.objects.all().order_by('-created_at')
-    serializer_class = AttendanceUploadResponseSerializer
+    queryset = AttendanceImportLog.objects.select_related('imported_by').order_by('-created_at')
+    serializer_class = AttendanceImportLogListSerializer
     permission_classes = [IsAuthenticated]
     
     def get_queryset(self):
@@ -86,11 +110,11 @@ class AttendanceImportLogViewSet(viewsets.ReadOnlyModelViewSet):
         # Filter by import status
         status_filter = self.request.query_params.get('status')
         if status_filter == 'success':
-            queryset = queryset.filter(completed_at__isnull=False, error_log__isnull=True)
+            queryset = queryset.filter(completed_at__isnull=False, error_log='')
         elif status_filter == 'failed':
-            queryset = queryset.filter(error_log__isnull=False)
+            queryset = queryset.exclude(error_log='')
         elif status_filter == 'pending':
-            queryset = queryset.filter(completed_at__isnull=True, error_log__isnull=True)
+            queryset = queryset.filter(completed_at__isnull=True, error_log='')
         
         # Filter by imported_by
         imported_by = self.request.query_params.get('imported_by')
@@ -163,7 +187,7 @@ class AttendanceImportLogViewSet(viewsets.ReadOnlyModelViewSet):
                 'imported_records': import_log.imported_records,
                 'failed_records': import_log.failed_records,
                 'duplicate_records': import_log.duplicate_records,
-                'has_error': import_log.error_log is not None
+                'has_error': bool(import_log.error_log)
             },
             'details': {
                 'successful': successful_records,
@@ -183,18 +207,16 @@ class AttendanceImportLogViewSet(viewsets.ReadOnlyModelViewSet):
         # Successful imports (completed without error)
         successful_imports = AttendanceImportLog.objects.filter(
             completed_at__isnull=False,
-            error_log__isnull=True
+            error_log=''
         ).count()
         
         # Failed imports (with error)
-        failed_imports = AttendanceImportLog.objects.filter(
-            error_log__isnull=False
-        ).count()
+        failed_imports = AttendanceImportLog.objects.exclude(error_log='').count()
         
         # Pending imports
         pending_imports = AttendanceImportLog.objects.filter(
             completed_at__isnull=True,
-            error_log__isnull=True
+            error_log=''
         ).count()
         
         # Total records imported
@@ -258,8 +280,7 @@ class AttendanceImportLogViewSet(viewsets.ReadOnlyModelViewSet):
                 'total_records': log.total_records,
                 'imported_records': log.imported_records,
                 'failed_records': log.failed_records,
-                'status': 'success' if log.completed_at and not log.error_log else 
-                         'failed' if log.error_log else 'pending'
+                'status': import_log_status(log)
             })
         
         return Response(logs_data)

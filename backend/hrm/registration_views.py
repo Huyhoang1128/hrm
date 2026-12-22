@@ -106,6 +106,18 @@ def _dt_time_from_str(value):
         return None
 
 
+def _co_gui_gio(data, field):
+    """Payload có THỰC SỰ gửi giờ cho field này không.
+
+    Form sửa đơn gửi nguyên cả payload, ô giờ không đụng tới thì gửi chuỗi rỗng:
+    chuỗi rỗng / null = "form không gửi giờ", KHÔNG phải "xoá giờ".
+    """
+    if field not in data:
+        return False
+    value = data[field]
+    return not (value is None or (isinstance(value, str) and value.strip() == ""))
+
+
 def _check_approve_deadline(event, bypass: bool) -> str | None:
     """Chặn DUYỆT đơn Tăng ca (OVERTIME)/Nghỉ không phép (UNAUTHORIZED_ABSENCE)
     quá hạn — theo quy định thời hạn tạo/duyệt đơn (hiệu lực từ 09/09/2026, xem
@@ -630,7 +642,7 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         # tới đợt đối soát cuối tháng. HCNS/Admin/người có quyền duyệt chấm
         # công KHÔNG bị chặn (toàn quyền như cũ), và chỉ chặn khi thực sự sửa
         # giờ/số giờ — sửa mỗi lý do thì không liên quan.
-        editing_times = any(f in request.data for f in ("hours", "start_time", "end_time"))
+        editing_times = any(_co_gui_gio(request.data, f) for f in ("hours", "start_time", "end_time"))
         is_plain_manager = is_privileged and not (
             request.user.is_staff or request.user.is_superuser
             or _is_hr(approver) or _has_approve_permission(approver)
@@ -663,10 +675,10 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         # 2026-09-23). Giữ old_values dạng chuỗi HH:MM:SS để FE hiển thị như cũ.
         old_start = event.check_in.isoformat() if event.check_in else None
         old_end = event.check_out.isoformat() if event.check_out else None
-        if "start_time" in request.data and _dt_time_from_str(request.data["start_time"]) != _dt_time_from_str(old_start):
+        if _co_gui_gio(request.data, "start_time") and _dt_time_from_str(request.data["start_time"]) != _dt_time_from_str(old_start):
             changed_fields.append("start_time")
             old_values["start_time"] = old_start
-        if "end_time" in request.data and _dt_time_from_str(request.data["end_time"]) != _dt_time_from_str(old_end):
+        if _co_gui_gio(request.data, "end_time") and _dt_time_from_str(request.data["end_time"]) != _dt_time_from_str(old_end):
             changed_fields.append("end_time")
             old_values["end_time"] = old_end
 
@@ -677,16 +689,16 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
             event.notes = request.data["reason"]
         if "hours" in request.data and request.data["hours"] is not None:
             event.overtime_hours = request.data["hours"]
-        if "start_time" in request.data:
-            event.check_in = request.data["start_time"] or None
+        if _co_gui_gio(request.data, "start_time"):
+            event.check_in = request.data["start_time"]
             # Ghi cả vào data để audit log (record_request_edit lấy giá trị MỚI
             # bằng d.get(field)) không bị rỗng. API vẫn đọc giờ từ
             # event.check_in/check_out (serialize_registration_event) nên thêm
             # key ở đây không đổi dữ liệu trả ra.
-            d["start_time"] = request.data["start_time"] or None
-        if "end_time" in request.data:
-            event.check_out = request.data["end_time"] or None
-            d["end_time"] = request.data["end_time"] or None
+            d["start_time"] = request.data["start_time"]
+        if _co_gui_gio(request.data, "end_time"):
+            event.check_out = request.data["end_time"]
+            d["end_time"] = request.data["end_time"]
 
         # Đổi giờ mà KHÔNG gửi kèm `hours` -> tính lại số giờ cho khớp, nếu
         # không thì giờ vào/ra mới nhưng số giờ (dùng để tính lương) vẫn là số
@@ -696,7 +708,7 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         # có OVERTIME nên sửa giờ đơn "Làm thêm giờ" sẽ để lại số giờ cũ. Các
         # loại tính theo BUỔI (Live/Trực tối/Ra trực) không có số giờ để tính lại.
         from .registration_serializers import HOURS_BASED_TYPES
-        if (("start_time" in request.data or "end_time" in request.data)
+        if ((_co_gui_gio(request.data, "start_time") or _co_gui_gio(request.data, "end_time"))
                 and request.data.get("hours") in (None, "")
                 and (d.get("registration_type") or "").upper() in HOURS_BASED_TYPES):
             from .overtime_reconciliation import compute_overtime_hours
@@ -1135,13 +1147,28 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         if not events:
             return Response({"error": "Không tìm thấy đơn"}, status=status.HTTP_404_NOT_FOUND)
 
+        # Khoá chốt công xét theo NỬA THÁNG của TỪNG ngày trong nhóm (truyền day +
+        # employee): chỉ truyền năm/tháng thì 1 nửa tháng đã khoá chặn luôn cả
+        # tháng. Ngày thuộc nửa đang khoá thì bỏ qua kèm lý do; chỉ trả 423 khi cả
+        # nhóm đều khoá.
+        locked_reasons, first_lock_resp = {}, None
+        for event in events:
+            if not event.event_date:
+                continue
+            lock_resp = self.assert_not_locked(
+                event.event_date.year, event.event_date.month, request,
+                allow_admin=True, allow_hr=True,
+                day=event.event_date.day, employee=event.employee,
+            )
+            if lock_resp:
+                locked_reasons[event.id] = (lock_resp.data or {}).get("message") or "Đã đóng chốt công."
+                first_lock_resp = first_lock_resp or lock_resp
+        if first_lock_resp and len(locked_reasons) == len(events):
+            return first_lock_resp
+
         # Mọi bản ghi trong nhóm cùng 1 employee (chỉ khác event_date) nên
         # quyền hạn tính 1 lần trên bản ghi đầu tiên là đủ — giống cancel_group().
         first_event = events[0]
-        if first_event.event_date:
-            lock_resp = self.assert_not_locked(first_event.event_date.year, first_event.event_date.month, request, allow_admin=True, allow_hr=True)
-            if lock_resp:
-                return lock_resp
 
         approval_note = request.data.get("approval_note", request.data.get("note", ""))
         approver = self._get_approver(request)
@@ -1162,6 +1189,10 @@ class RegistrationRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewset
         approved_dates, skipped = [], []
 
         for event in events:
+            if event.id in locked_reasons:
+                skipped.append({"event_date": event.event_date.isoformat(), "reason": locked_reasons[event.id]})
+                continue
+
             off_duty_block_reason = _off_duty_approval_block_reason(event)
             if off_duty_block_reason:
                 skipped.append({"event_date": event.event_date.isoformat(), "reason": off_duty_block_reason})
@@ -1912,7 +1943,8 @@ class OnlineWorkRequestViewSet(BulkRejectMixin, FinalizationLockMixin, viewsets.
 
         serializer = OnlineWorkEventCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        event = serializer.save()
+        # Lưu NGƯỜI TẠO như các loại đơn khác (tự tạo -> chính NV; tạo hộ -> người bấm).
+        event = serializer.save(created_by=self._get_approver(request))
         return Response(serialize_registration_event(event), status=status.HTTP_201_CREATED)
 
     def retrieve(self, request, pk=None):

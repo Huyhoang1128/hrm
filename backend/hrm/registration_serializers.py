@@ -199,6 +199,36 @@ def _get_registration_stats(employee, date):
     return get_employee_monthly_stats(employee, date)
 
 
+_ABSENCE_PERIOD_LABELS = {"MORNING": "ca sáng", "AFTERNOON": "ca chiều", "FULL_DAY": "cả ngày"}
+
+
+def _assert_no_overlapping_unauthorized_absence(employee_id, attendance_date, new_period):
+    """Chặn đơn nghỉ không phép đụng buổi với đơn chờ duyệt/đã duyệt cùng ngày.
+
+    Cả ngày đụng mọi buổi; nửa ngày chỉ đụng đúng buổi đó -> đã có đơn sáng thì vẫn
+    tạo được đơn chiều. Đơn nửa ngày cũ chưa lưu buổi coi như chiếm cả ngày.
+    """
+    if not employee_id or not attendance_date:
+        return
+    existing = EmployeeEvent.objects.filter(
+        employee_id=employee_id,
+        event_type=EmployeeEvent.EventType.UNAUTHORIZED_ABSENCE,
+        event_date=attendance_date,
+    ).exclude(Q(data__status="REJECTED") | Q(data__status="CANCELLED"))
+    for ev in existing:
+        d = ev.data or {}
+        half = (d.get("half_day_period") or "").upper()
+        period = half if d.get("expected_status") == "HALF_DAY" and half in ("MORNING", "AFTERNOON") else "FULL_DAY"
+        if "FULL_DAY" in (period, new_period) or period == new_period:
+            hint = "" if period == "FULL_DAY" else " — chỉ tạo thêm được nửa ngày còn lại"
+            raise serializers.ValidationError({
+                "attendance_date": (
+                    f"Ngày {attendance_date:%d/%m/%Y} đã có đơn nghỉ không phép "
+                    f"{_ABSENCE_PERIOD_LABELS[period]}{hint}."
+                )
+            })
+
+
 class RegistrationRequestCreateSerializer(serializers.Serializer):
     """
     Input serializer for POST /api-hrm/registration-requests/.
@@ -454,6 +484,15 @@ class RegistrationRequestCreateSerializer(serializers.Serializer):
         elif half_day_period:
             raise serializers.ValidationError(
                 {"half_day_period": "Chỉ chọn buổi nghỉ khi đơn là nghỉ nửa ngày"}
+            )
+
+        # Nghỉ không phép 1 ngày: đã có đơn nửa ngày (chờ duyệt/đã duyệt) thì vẫn tạo
+        # thêm được đơn cho NỬA NGÀY CÒN LẠI — chỉ chặn đơn đụng buổi đã có.
+        if reg_type == "UNAUTHORIZED_ABSENCE" and (end_date is None or end_date == data.get("attendance_date")):
+            _assert_no_overlapping_unauthorized_absence(
+                data.get("employee_id"), data.get("attendance_date"),
+                half_day_period if expected_status == "HALF_DAY" and half_day_period in ("MORNING", "AFTERNOON")
+                else "FULL_DAY",
             )
 
         if reg_type == "SHIFT_CHANGE":
@@ -825,6 +864,7 @@ class OnlineWorkEventCreateSerializer(serializers.Serializer):
             event_date = work_date,
             event_type = EmployeeEvent.EventType.ONLINE_WORK,
             notes      = validated_data.get("reason", ""),
+            created_by = validated_data.get("created_by"),
             data={
                 "request_code":            request_code,
                 "registration_type":       "ONLINE_WORK",

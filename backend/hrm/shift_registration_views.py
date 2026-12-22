@@ -108,11 +108,35 @@ def _labels_for_employee(employee, cache=None):
     return labels
 
 
-def _ca2_day_brief(day_obj, _label_cache=None):
+def ca2_mo_khoa_set(days):
+    """Tập (employee_id, date) đã được HCNS mở khoá CA2 — nạp MỘT query cho cả
+    danh sách, thay vì hỏi lẻ từng dòng."""
+    from .deadline_exception_models import DeadlineExceptionGrant
+    days = list(days)
+    if not days:
+        return set()
+    return set(DeadlineExceptionGrant.objects.filter(
+        employee_id__in={d.registration.employee_id for d in days},
+        event_date__in={d.date for d in days},
+        request_type="CA2", revoked_at__isnull=True,
+    ).values_list("employee_id", "event_date"))
+
+
+def _ca2_day_brief(day_obj, _label_cache=None, mo_khoa=None):
     """Mô tả 1 đơn đăng ký Ca 2 theo ngày (mô hình requires_manager_approval) —
     dùng chung cho register-ca2/, my-ca2-requests/, pending-ca2-approvals/,
-    approve-ca2/, reject-ca2/."""
+    approve-ca2/, reject-ca2/.
+
+    `mo_khoa`: tập (employee_id, date) đã mở khoá CA2, nạp sẵn theo lô (xem
+    ca2_mo_khoa_set). None = tự hỏi DB cho dòng này.
+    """
     deadline = day_obj.registration_deadline
+    qua_han = timezone.now() >= deadline
+    if mo_khoa is None:
+        from .deadline_exception_models import has_deadline_exception
+        da_mo_khoa = bool(has_deadline_exception(day_obj.registration.employee, day_obj.date, "CA2"))
+    else:
+        da_mo_khoa = (day_obj.registration.employee_id, day_obj.date) in mo_khoa
     return {
         "id": day_obj.id,
         "date": day_obj.date.isoformat(),
@@ -125,7 +149,13 @@ def _ca2_day_brief(day_obj, _label_cache=None):
         "created_at": day_obj.created_at.isoformat() if day_obj.created_at else None,
         "review_note": day_obj.review_note,
         "registration_deadline": deadline.isoformat(),
-        "is_past_deadline": timezone.now() >= deadline,
+        "is_past_deadline": qua_han,
+        # HCNS đã mở khoá CA2 cho đúng NV/ngày này chưa.
+        "da_mo_khoa": da_mo_khoa,
+        # Quản lý còn bấm duyệt được không — khớp đúng chốt chặn của approve-ca2
+        # (quá hạn mà đã mở khoá vẫn duyệt được), FE không tự suy từ is_past_deadline.
+        "co_the_duyet": (day_obj.status == ShiftRegistrationDay.Status.PENDING
+                         and (not qua_han or da_mo_khoa)),
         **_labels_for_employee(day_obj.registration.employee, _label_cache),
     }
 
@@ -425,8 +455,12 @@ class ShiftRegistrationViewSet(viewsets.ViewSet):
 
         days = ShiftRegistrationDay.objects.filter(
             registration__employee=employee, ca_choice=2,
-        ).select_related('morning_shift', 'afternoon_shift', 'reviewed_by').order_by('-date')[:60]
-        return Response([_ca2_day_brief(d) for d in days])
+        ).select_related(
+            'registration__employee', 'morning_shift', 'afternoon_shift', 'reviewed_by',
+        ).order_by('-date')[:60]
+        days = list(days)
+        mo_khoa = ca2_mo_khoa_set(days)
+        return Response([_ca2_day_brief(d, mo_khoa=mo_khoa) for d in days])
 
     @action(detail=False, methods=["get"], url_path="pending-ca2-approvals")
     def pending_ca2_approvals(self, request):
@@ -465,9 +499,11 @@ class ShiftRegistrationViewSet(viewsets.ViewSet):
         qs = qs.order_by('date')
 
         label_cache = {}
+        danh_sach = list(qs)
+        mo_khoa = ca2_mo_khoa_set(danh_sach)
         return Response([
             {
-                **_ca2_day_brief(d, label_cache),
+                **_ca2_day_brief(d, label_cache, mo_khoa),
                 "employee_id": d.registration.employee_id,
                 "employee_code": d.registration.employee.employee_id,
                 "employee_name": d.registration.employee.full_name,
@@ -487,7 +523,7 @@ class ShiftRegistrationViewSet(viewsets.ViewSet):
                     if d.registration.employee.position else None
                 ),
             }
-            for d in qs
+            for d in danh_sach
         ])
 
     def _review_ca2_day(self, request, pk, new_status):

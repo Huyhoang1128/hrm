@@ -154,6 +154,12 @@ class ViolationCodeConsistencyTests(SimpleTestCase):
         for safe in ("online_work", "off_duty", "explanation", "attendance"):
             self.assertNotIn(safe, NON_COVERING_EVENT_TYPES, safe)
 
+    def test_dau_vet_duyet_KHONG_duoc_che_ngay_vang(self):
+        """Hệ thống tự sinh event *_approval mỗi lần duyệt/từ chối. Nếu nó được
+        tính là "đã có đơn" thì TỪ CHỐI một đơn lại làm ngày vắng mặt biến mất."""
+        for t in ("explanation_approval", "request_approval"):
+            self.assertIn(t, NON_COVERING_EVENT_TYPES, t)
+
     def test_nua_ngay_la_loi_nhan_vien(self):
         self.assertIn("HALF_DAY_ONLY", EMPLOYEE_FAULTS)
 
@@ -394,3 +400,105 @@ class OvertimeViolationTests(SimpleTestCase):
         out = LeaveViolationReportView._dedup_one_per_day(rows)
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["violation_code"], "NO_REQUEST")
+
+
+class ConsecutiveSpellAcrossEffectiveDateTests(SimpleTestCase):
+    """Đợt vắng liền ngày bắc qua mốc hiệu lực: vẫn một dây một lỗi, nhưng ngày ra
+    tiền là ngày đầu tiên NẰM TRONG hiệu lực (trước đây cả đợt được miễn)."""
+
+    EFF = dt.date(2026, 10, 14)
+
+    def _run(self, ngay):
+        rows = [_row(event_date=d, employee_id=99, violation_code="NO_REQUEST")
+                for d in ngay]
+        LeaveViolationReportView._assign_penalties(rows, self.EFF)
+        return [(r["event_date"], r["penalty_amount"], r["penalty_reason"])
+                for r in rows]
+
+    def test_day_bac_qua_moc_thi_tinh_o_ngay_dau_trong_hieu_luc(self):
+        kq = self._run(["2026-10-13", "2026-10-14", "2026-10-15", "2026-10-16"])
+        self.assertEqual(kq[0][1], 0)
+        self.assertEqual(kq[0][2], pc.REASON_BEFORE_EFFECTIVE)
+        # 14/10 là lỗi đầu tiên tính được -> ra tiền
+        self.assertEqual(kq[1][1], 500_000)
+        self.assertEqual(kq[1][2], pc.REASON_CHARGED)
+        # các ngày sau gộp vào 14/10, không ra tiền thêm
+        for d, tien, ly_do in kq[2:]:
+            self.assertEqual(tien, 0, d)
+            self.assertEqual(ly_do, pc.REASON_CONSECUTIVE, d)
+
+    def test_tong_ca_day_van_chi_la_mot_lan_phat(self):
+        kq = self._run(["2026-10-13", "2026-10-14", "2026-10-15", "2026-10-16"])
+        self.assertEqual(sum(t for _, t, _ in kq), 500_000)
+
+    def test_day_nam_tron_truoc_moc_van_mien_het(self):
+        kq = self._run(["2026-10-10", "2026-10-11", "2026-10-12"])
+        self.assertEqual(sum(t for _, t, _ in kq), 0)
+
+    def test_day_nam_tron_trong_hieu_luc_khong_doi_hanh_vi_cu(self):
+        kq = self._run(["2026-10-20", "2026-10-21", "2026-10-22"])
+        self.assertEqual(kq[0][1], 500_000)
+        self.assertEqual([t for _, t, _ in kq[1:]], [0, 0])
+
+    def test_nghi_rai_rac_van_tinh_tung_lan(self):
+        kq = self._run(["2026-10-20", "2026-10-23"])
+        self.assertEqual([t for _, t, _ in kq], [500_000, 500_000])
+
+
+class AbsentCandidatesTests(SimpleTestCase):
+    """Ngày KHÔNG có dòng chấm công nào cũng là ngày nghỉ (máy chấm công chỉ tạo
+    dòng khi có quẹt)."""
+
+    def _emp(self, pk, **kw):
+        e = MagicMock()
+        e.id = pk
+        e.end_date = kw.get("end_date")
+        e.is_active = kw.get("is_active", True)
+        e.employment_status = kw.get("status", "ACTIVE")
+        return e
+
+    def _att(self, emp, day, ci=None, co=None):
+        a = MagicMock()
+        a.employee_id, a.employee, a.event_date = emp.id, emp, day
+        a.check_in, a.check_out = ci, co
+        return a
+
+    def _run(self, atts, today=dt.date(2026, 12, 4)):
+        with patch("hrm.violation_report_views.timezone.localdate", return_value=today):
+            return LeaveViolationReportView._absent_candidates(
+                atts, dt.date(2026, 11, 17), dt.date(2026, 11, 20))
+
+    def test_ngay_khong_co_dong_cham_cong_la_ung_vien(self):
+        e = self._emp(1)
+        atts = [self._att(e, dt.date(2026, 11, d), dt.time(8), dt.time(17)) for d in (17, 18, 20)]
+        out = self._run(atts)
+        self.assertEqual([(x.id, d) for x, d in out], [(1, dt.date(2026, 11, 19))])
+
+    def test_dong_trong_van_la_ung_vien_nhu_cu(self):
+        e = self._emp(1)
+        atts = [self._att(e, dt.date(2026, 11, d), dt.time(8), dt.time(17)) for d in (17, 18, 20)]
+        atts.append(self._att(e, dt.date(2026, 11, 19)))
+        out = self._run(atts)
+        self.assertEqual([(x.id, d) for x, d in out], [(1, dt.date(2026, 11, 19))])
+
+    def test_dong_trong_nhung_dong_khac_cung_ngay_co_quet_thi_khong_phai_nghi(self):
+        e = self._emp(1)
+        atts = [self._att(e, dt.date(2026, 11, d), dt.time(8), dt.time(17)) for d in (17, 18, 19, 20)]
+        atts.append(self._att(e, dt.date(2026, 11, 19)))
+        self.assertEqual(self._run(atts), [])
+
+    def test_nguoi_da_nghi_khong_end_date_khong_bi_sinh_ngay(self):
+        e = self._emp(2, is_active=False, status="INACTIVE")
+        out = self._run([self._att(e, dt.date(2026, 11, 17), dt.time(8), dt.time(17))])
+        self.assertEqual(out, [])
+
+    def test_co_end_date_thi_van_xet(self):
+        e = self._emp(3, is_active=True, status="INACTIVE", end_date=dt.date(2026, 11, 30))
+        out = self._run([self._att(e, dt.date(2026, 11, 17), dt.time(8), dt.time(17))])
+        self.assertEqual(len(out), 3)
+
+    def test_khong_sinh_ngay_hom_nay_va_tuong_lai(self):
+        e = self._emp(1)
+        out = self._run([self._att(e, dt.date(2026, 11, 17), dt.time(8), dt.time(17))],
+                        today=dt.date(2026, 11, 19))
+        self.assertEqual([d for _, d in out], [dt.date(2026, 11, 18)])

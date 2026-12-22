@@ -818,3 +818,113 @@ class LeaveRequestDateEditTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(seen_event_dates, [_dt.date(2026, 9, 25)])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Sửa đơn tăng ca KHÔNG được làm bay giờ vào/ra
+#
+# Form "Sửa đơn" gửi nguyên cả payload, ô giờ không đụng tới thì gửi chuỗi rỗng.
+# Chuỗi rỗng = "form không gửi giờ", không phải "xoá giờ".
+# ─────────────────────────────────────────────────────────────────────────────
+
+class OvertimeEditKhongXoaGioTests(SimpleTestCase):
+    def _owner(self):
+        return MagicMock(id=1, full_name="Chủ đơn", position=None,
+                         managed_departments=MagicMock(exists=lambda: False),
+                         subordinates=MagicMock(exists=lambda: False))
+
+    def _event_co_gio(self, owner):
+        import datetime as _dt
+        event = _fake_event(
+            owner,
+            {"status": "PENDING", "reason": "Tăng ca: làm nốt báo cáo",
+             "registration_type": "OVERTIME", "ot_type": "ONSITE", "hours": 1.0},
+            check_in=_dt.time(17, 30),
+        )
+        event.check_out = _dt.time(18, 30)
+        return event
+
+    def _chay_update(self, view, request, owner):
+        with patch.object(view, "_get_approver", return_value=owner), \
+             patch("hrm.registration_views._is_hr", return_value=False), \
+             patch("hrm.registration_views._has_approve_permission", return_value=False), \
+             patch("hrm.registration_views._check_approve_deadline", return_value=None), \
+             patch("hrm.registration_views.serialize_registration_event", return_value={}):
+            return view.update(request, pk=1)
+
+    @patch.object(registration_views, "get_object_or_404")
+    def test_sua_moi_ly_do_khong_lam_mat_gio(self, mock_get_object):
+        import datetime as _dt
+        owner = self._owner()
+        event = self._event_co_gio(owner)
+        mock_get_object.return_value = event
+
+        view = registration_views.RegistrationRequestViewSet()
+        # Payload form gửi lên: sửa lý do, giờ để rỗng.
+        request = _owner_request(_OWNER_USER, owner, {
+            "reason": "Tăng ca: hoàn thiện báo cáo tháng",
+            "start_time": "",
+            "end_time": "",
+        })
+        response = self._chay_update(view, request, owner)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(event.check_in, _dt.time(17, 30))
+        self.assertEqual(event.check_out, _dt.time(18, 30))
+        self.assertNotIn("start_time", event.data)
+        self.assertNotIn("end_time", event.data)
+        # Lịch sử đơn không được ghi dòng "17:30 -> (trống)".
+        lich_su = event.data.get("edit_history") or []
+        self.assertEqual(len(lich_su), 1)
+        self.assertEqual(set(lich_su[0]["changes"]), {"reason"})
+
+    @patch.object(registration_views, "get_object_or_404")
+    def test_van_sua_duoc_gio_that(self, mock_get_object):
+        owner = self._owner()
+        event = self._event_co_gio(owner)
+        mock_get_object.return_value = event
+
+        view = registration_views.RegistrationRequestViewSet()
+        request = _owner_request(_OWNER_USER, owner,
+                                 {"start_time": "17:30", "end_time": "20:00"})
+        response = self._chay_update(view, request, owner)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(event.check_out, "20:00")
+        self.assertEqual(event.data["end_time"], "20:00")
+        # Giờ vào gửi đúng bằng giờ cũ -> không tính là thay đổi.
+        self.assertEqual(set(event.data["edit_history"][0]["changes"]), {"end_time", "hours"})
+        # Số giờ phải được tính lại theo giờ mới, không giữ số cũ.
+        self.assertNotEqual(event.data["hours"], 1.0)
+
+    @patch.object(registration_views, "get_object_or_404")
+    def test_gio_rong_khong_kich_hoat_han_sua_gio_cua_qltt(self, mock_get_object):
+        """QLTT sửa mỗi lý do (payload kèm giờ rỗng) thì không bị chặn bởi hạn sửa giờ."""
+        owner = self._owner()
+        event = self._event_co_gio(owner)
+        mock_get_object.return_value = event
+
+        view = registration_views.RegistrationRequestViewSet()
+        request = _owner_request(_OWNER_USER, owner,
+                                 {"reason": "Sửa chính tả", "start_time": "", "end_time": ""})
+
+        with patch.object(view, "_get_approver", return_value=owner), \
+             patch("hrm.registration_views._is_hr", return_value=False), \
+             patch("hrm.registration_views._has_approve_permission", return_value=False), \
+             patch("hrm.registration_views._check_approve_deadline", return_value=None), \
+             patch("hrm.registration_views.serialize_registration_event", return_value={}), \
+             patch("hrm.deadline_utils.manager_attendance_fix_deadline") as mock_han:
+            response = view.update(request, pk=1)
+
+        self.assertEqual(response.status_code, 200)
+        mock_han.assert_not_called()
+
+
+class CoGuiGioHelperTests(SimpleTestCase):
+    def test_phan_biet_khong_gui_voi_gui_rong_va_gui_that(self):
+        co_gui = registration_views._co_gui_gio
+        self.assertFalse(co_gui({}, "start_time"))
+        self.assertFalse(co_gui({"start_time": ""}, "start_time"))
+        self.assertFalse(co_gui({"start_time": "   "}, "start_time"))
+        self.assertFalse(co_gui({"start_time": None}, "start_time"))
+        self.assertTrue(co_gui({"start_time": "17:30"}, "start_time"))

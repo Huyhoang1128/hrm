@@ -1345,17 +1345,34 @@ class AttendanceCalendarView(APIView):
         )
 
     @staticmethod
+    def _unauthorized_absence_total(day_events: list, allowed_statuses=("APPROVED",)) -> float:
+        """Tổng số ngày nghỉ không phép của 1 ngày, gộp mọi đơn hợp lệ: 1 ngày có thể
+        có 2 đơn nửa ngày sáng + chiều = 1 ngày. Đơn cả ngày = 1; tối đa 1.
+        allowed_statuses=None: xét đơn ở mọi trạng thái."""
+        from .event_models import EmployeeEvent as EmpEvent
+        halves, unknown_halves = set(), 0.0
+        for e in day_events:
+            if e.event_type != EmpEvent.EventType.UNAUTHORIZED_ABSENCE:
+                continue
+            d = e.data or {}
+            if allowed_statuses is not None and (d.get("status") or "").upper() not in allowed_statuses:
+                continue
+            if d.get("expected_status") != "HALF_DAY":
+                return 1.0
+            half = (d.get("half_day_period") or "").upper()
+            if half in ("MORNING", "AFTERNOON"):
+                halves.add(half)
+            else:
+                unknown_halves += 0.5  # đơn nửa ngày cũ chưa lưu buổi
+        return min(1.0, 0.5 * len(halves) + unknown_halves)
+
+    @staticmethod
     def _unauthorized_absence_amount(day_events: list, allowed_statuses=("APPROVED",)) -> float:
         """Số ngày nghỉ không phép của 1 ngày đã được xác định là
-        UNAUTHORIZED_ABSENCE: 0.5 nếu đơn nửa ngày (HALF_DAY), ngược lại 1."""
-        from .event_models import EmployeeEvent as EmpEvent
-        ev = AttendanceCalendarView._find_unauthorized_absence_event(day_events, allowed_statuses) or next(
-            (e for e in day_events if e.event_type == EmpEvent.EventType.UNAUTHORIZED_ABSENCE),
-            None,
-        )
-        if ev and (ev.data or {}).get("expected_status") == "HALF_DAY":
-            return 0.5
-        return 1.0
+        UNAUTHORIZED_ABSENCE: 0.5 nếu chỉ có đơn nửa ngày, 1 nếu cả ngày (hoặc sáng +
+        chiều). Không có đơn ở trạng thái hợp lệ thì xét đơn ở mọi trạng thái."""
+        total = AttendanceCalendarView._unauthorized_absence_total(day_events, allowed_statuses)
+        return total or AttendanceCalendarView._unauthorized_absence_total(day_events, None) or 1.0
 
     # Ngày có vi phạm ở buổi đi làm còn lại (đi muộn/về sớm/quên chấm công/vắng)
     # được ưu tiên hiển thị hơn "Nghỉ không phép", nhưng đơn KP đã duyệt vẫn phải
@@ -1374,10 +1391,9 @@ class AttendanceCalendarView(APIView):
           - Ngày lễ, ngày không có đơn hợp lệ → 0.
         """
         allowed = ("APPROVED", "PENDING") if include_pending else ("APPROVED",)
-        ev = AttendanceCalendarView._find_unauthorized_absence_event(day_events, allowed)
-        if ev is None:
+        amount = AttendanceCalendarView._unauthorized_absence_total(day_events, allowed)
+        if not amount:
             return 0.0
-        amount = 0.5 if (ev.data or {}).get("expected_status") == "HALF_DAY" else 1.0
         if day_status == "UNAUTHORIZED_ABSENCE" or day_status in AttendanceCalendarView._KP_COUNTED_WITH_VIOLATION_STATUSES:
             return amount
         if day_status in ("LEAVE", "ONLINE_WORK") and amount == 0.5:
@@ -1535,7 +1551,9 @@ class AttendanceCalendarView(APIView):
         if unauthorized_absence_ev:
             ev_data = unauthorized_absence_ev.data or {}
             badge = "Nghỉ không phép"
-            if ev_data.get("expected_status") == "HALF_DAY":
+            # Sáng + chiều là 2 đơn nửa ngày riêng -> cả ngày nghỉ không phép.
+            is_full_day = AttendanceCalendarView._unauthorized_absence_total(day_events, allowed_statuses) >= 1.0
+            if ev_data.get("expected_status") == "HALF_DAY" and not is_full_day:
                 half = (ev_data.get("half_day_period") or "").upper()
                 if half == "MORNING":
                     badge = "Nghỉ không phép (sáng)"
@@ -2110,6 +2128,10 @@ class AttendanceCalendarView(APIView):
                         "created_by_name": creator.full_name if creator else None,
                         "is_hr_created": _is_hr(creator) if creator else False,
                         "created_at": ev.created_at.isoformat() if ev.created_at else None,
+                        # Thời điểm NHÂN SỰ NỘP đơn (data.submitted_at), khác lúc dòng
+                        # được ghi vào CSDL ở đơn dựng lại / nhập theo đợt / tạo hộ.
+                        # FE ưu tiên trường này, lùi về created_at khi không có.
+                        "submitted_at": (ev.data or {}).get("submitted_at"),
                         # Cờ quyền cho UI (xem hrm/request_permissions.py) —
                         # endpoint duyệt/sửa/huỷ vẫn tự kiểm tra lại khi bấm.
                         **compute_request_permissions(
