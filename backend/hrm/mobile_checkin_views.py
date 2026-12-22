@@ -17,24 +17,19 @@ from django.conf import settings
 
 from employee.models import Employee
 from .event_models import EmployeeEvent
-from .models import Attendance
+from .attendance_day_merge import refresh_legacy_attendance
 from .location_utils import validate_checkout_location
 
 
 def _sync_attendance_record(employee, event_date, check_in, check_out):
-    """Đồng bộ EmployeeEvent mobile → Attendance (legacy) để HRMAttendanceEngine nhìn thấy."""
-    code = f"ATT-MOB-{employee.employee_id}-{event_date}"
-    Attendance.objects.update_or_create(
-        attendance_code=code,
-        defaults={
-            'employee': employee,
-            'attendance_date': event_date,
-            'check_in': check_in,
-            'check_out': check_out,
-            'status': 'PRESENT',
-            'notes': 'Chấm công qua app mobile',
-        },
-    )
+    """Đồng bộ EmployeeEvent mobile → Attendance (legacy) để HRMAttendanceEngine nhìn thấy.
+
+    Dòng Attendance của ngày = giờ gộp mọi bản ghi chấm công trong ngày (app + máy), ghi vào dòng
+    đã có. Ghi đè bằng riêng giờ app thì mất giờ máy đã có; tạo dòng ATT-MOB mới khi máy đã tạo
+    dòng của ngày thì trùng unique (nhân viên, ngày, ca) → IntegrityError. check_in/check_out:
+    giờ của bản ghi app (đã lưu, nằm trong phần gộp).
+    """
+    refresh_legacy_attendance(employee, event_date, code_prefix='ATT-MOB', notes='Chấm công qua app mobile')
 
 logger = logging.getLogger(__name__)
 

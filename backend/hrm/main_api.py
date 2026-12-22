@@ -1,6 +1,8 @@
 from .constant import EVENT_RULE_CATEGORY_MAP
 from hrm.event import Event
+from .attendance_day_merge import merged_times
 from .rules import RuleRegistry, get_rules_for_employee, initialize_rule_registry
+import copy
 import logging
 import math
 import datetime as _dt
@@ -52,6 +54,40 @@ def _calc_checkin_checkout_diff(check_in_str: str, check_out_str: str) -> int:
     except (TypeError, AttributeError):
         return -1
 
+
+
+def _merge_same_day_attendance(events):
+    """Gộp các event attendance cùng ngày thành 1: giờ vào sớm nhất, giờ ra muộn nhất.
+
+    Chấm qua app (checkin_is_valid=True) và máy chấm công / upload / sửa tay là các bản ghi
+    riêng. Replay từng bản thì bản nào cũng thiếu 1 đầu → "quên chấm công" (đếm 2 lần) dù đã
+    đủ cả vào lẫn ra (vd vào 08:26 qua app, ra 17:46 qua máy). Bản gộp là bản sao trong bộ
+    nhớ, không ghi DB.
+    """
+    by_day = {}
+    for ev in events:
+        if ev.event_type == "attendance":
+            by_day.setdefault(ev.event_date, []).append(ev)
+    replaced = {}
+    for same_day in by_day.values():
+        if len(same_day) < 2:
+            continue
+        merged = copy.copy(same_day[0])
+        merged.data = {k: v for k, v in (same_day[0].data or {}).items() if k not in ("check_in", "check_out")}
+        merged.check_in, merged.check_out = merged_times(same_day)
+        replaced[same_day[0].id] = merged
+        for e in same_day[1:]:
+            replaced[e.id] = None
+    if not replaced:
+        return events
+    result = []
+    for ev in events:
+        if ev.event_type == "attendance" and ev.id in replaced:
+            if replaced[ev.id] is not None:
+                result.append(replaced[ev.id])
+        else:
+            result.append(ev)
+    return result
 
 
 def _fallback_penalty(minutes: int) -> int:
@@ -2930,6 +2966,7 @@ class EmployeeState:
                     _seen_approvals.add(key)
             _deduplicated_events.append(ev)
         raw_events = _deduplicated_events
+        raw_events = _merge_same_day_attendance(raw_events)
 
         # Event duyệt giải trình được xếp theo NGÀY HR DUYỆT (để tính quota đúng thứ
         # tự), nên nếu để nó trừ lỗi luôn thì các ngày vi phạm nằm giữa ngày vi phạm
