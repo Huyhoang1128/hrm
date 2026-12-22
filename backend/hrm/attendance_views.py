@@ -59,6 +59,7 @@ from .attendance_engine import (
     EXEMPT_EXPLANATION_TYPES,
 )
 from .models import ShiftConfig, _is_hr
+from .permissions import IsAdminOrHROrReadOnly
 from .employee_work_utils import is_employee_active_on_date, is_holiday_creditable, get_holiday_credit_for_employee
 
 logger = logging.getLogger(__name__)
@@ -89,10 +90,13 @@ def _err(msg, status_code=status.HTTP_400_BAD_REQUEST, details=None):
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. POLICY VERSION
 # ─────────────────────────────────────────────────────────────────────────────
+# Quy định chấm công / bảng phạt / phụ cấp (mục 1–3): ai đăng nhập cũng XEM được,
+# nhưng tạo / sửa / xoá / kích hoạt chỉ Admin hoặc HCNS — nếu không, nhân viên bất
+# kỳ sửa được mức phạt, hệ số, phụ cấp, hạn mức hoặc đổi phiên bản đang áp dụng.
 
 class AttendancePolicyVersionListView(APIView):
     """GET list / POST create AttendancePolicyVersion"""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminOrHROrReadOnly]
 
     def get(self, request):
         qs = AttendancePolicyVersion.objects.all()
@@ -131,7 +135,7 @@ class AttendancePolicyVersionListView(APIView):
 
 
 class AttendancePolicyVersionDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminOrHROrReadOnly]
 
     def get(self, request, pk):
         v = get_object_or_404(AttendancePolicyVersion, pk=pk)
@@ -171,7 +175,7 @@ class AttendancePolicyVersionDetailView(APIView):
 
 
 class ActivatePolicyVersionView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminOrHROrReadOnly]
 
     def post(self, request, pk):
         v = get_object_or_404(AttendancePolicyVersion, pk=pk)
@@ -186,7 +190,7 @@ class ActivatePolicyVersionView(APIView):
 # ─────────────────────────────────────────────────────────────────────────────
 
 class PenaltyTierListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminOrHROrReadOnly]
 
     def get(self, request):
         version_id = request.query_params.get("version_id")
@@ -219,7 +223,7 @@ class PenaltyTierListView(APIView):
 
 
 class PenaltyTierDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminOrHROrReadOnly]
 
     def patch(self, request, pk):
         t = get_object_or_404(PenaltyTierConfig, pk=pk)
@@ -244,7 +248,7 @@ class PenaltyTierDetailView(APIView):
 
 class AttendancePolicyConfigView(APIView):
     """GET + PUT/PATCH AttendancePolicyConfig cho một version"""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminOrHROrReadOnly]
 
     def get(self, request, version_id):
         v = get_object_or_404(AttendancePolicyVersion, pk=version_id)
