@@ -4116,7 +4116,18 @@ class OnboardingProcess(models.Model):
         self.token_expires_at = timezone.now() + timezone.timedelta(days=2)
         self.save()
         return self.employee_token
-    
+
+    def ensure_employee_token(self):
+        """Link điền thông tin để HCNS sao chép / gửi: còn hạn thì GIỮ NGUYÊN token (có thể đã gửi qua
+        email / Zalo) và gia hạn thêm 2 ngày; chưa có / hết hạn thì tạo mới. Trả (token, đã_tạo_mới)."""
+        if self.employee_token and self.is_token_valid():
+            extended = timezone.now() + timezone.timedelta(days=2)
+            if extended > self.token_expires_at:
+                self.token_expires_at = extended
+                self.save(update_fields=['token_expires_at', 'updated_at'])
+            return self.employee_token, False
+        return self.generate_employee_token(), True
+
     def is_token_valid(self):
         """Kiểm tra token còn hiệu lực không"""
         if not self.employee_token or not self.token_expires_at:

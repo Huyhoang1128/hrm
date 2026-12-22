@@ -569,7 +569,11 @@ const Onboarding: React.FC = () => {
             : o
         )
       );
-      showFeedback('success', 'Tạo link thành công', 'Bạn có thể copy hoặc gửi email cho nhân viên.');
+      showFeedback(
+        'success',
+        tokenResult.data?.reused ? 'Link đã gửi vẫn dùng được' : 'Tạo link thành công',
+        tokenResult.data?.reused ? tokenResult.message : 'Bạn có thể copy hoặc gửi email cho nhân viên.',
+      );
     } catch (e: any) {
       console.error(e);
       const msg = e.response?.data?.message || 'Tạo link thất bại. Vui lòng thử lại.';
@@ -606,9 +610,9 @@ const Onboarding: React.FC = () => {
     try {
       await onboardingService.sendEmployeeEmail(item.id);
       showFeedback('success', 'Gửi email thành công', `Đã gửi email đến ${item.candidate_email}`);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      showFeedback('error', 'Gửi email thất bại', 'Kiểm tra cấu hình email hoặc thử lại.');
+      showFeedback('error', 'Gửi email thất bại', e.response?.data?.message || 'Kiểm tra cấu hình email hoặc thử lại.');
     } finally {
       setTokenLoading(null);
     }

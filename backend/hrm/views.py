@@ -8610,11 +8610,12 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def generate_employee_token(self, request, pk=None):
         """
-        Tạo token cho nhân viên để điền thông tin
-        POST /api-hrm/onboardings/{id}/generate-employee-token/
-        """
-        import secrets
+        Lấy / tạo link cho nhân viên để điền thông tin
+        POST /api-hrm/onboardings/{id}/generate_employee_token/   (body {"force": true} để bắt buộc tạo link mới)
 
+        Link còn hạn thì giữ nguyên token (gia hạn 2 ngày) — không làm chết link đã gửi qua email / Zalo.
+        Chỉ tạo token mới khi chưa có / hết hạn, khi đổi từ link tự cập nhật hồ sơ, hoặc force.
+        """
         onboarding = self.get_object()
 
         if onboarding.employee_info_completed:
@@ -8623,22 +8624,28 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
                 'message': 'Nhân viên đã hoàn thành việc điền thông tin. Không thể tạo lại link.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        # Tạo token mới (token onboarding thường, không phải link tự cập nhật hồ sơ)
+        force = str(request.data.get('force') or request.query_params.get('force') or '').lower() in ('1', 'true', 'yes')
+        # Token onboarding thường, không phải link tự cập nhật hồ sơ -> đổi loại thì phải tạo token mới.
         if onboarding.is_self_update:
             onboarding.is_self_update = False
             onboarding.save(update_fields=['is_self_update'])
-        token = onboarding.generate_employee_token()
+            force = True
+        if force:
+            token, created = onboarding.generate_employee_token(), True
+        else:
+            token, created = onboarding.ensure_employee_token()
 
-        # Lấy URL form
         employee_form_url = onboarding.get_employee_form_url()
-        
+
         return Response({
             'success': True,
-            'message': 'Đã tạo link cho nhân viên',
+            'message': 'Đã tạo link cho nhân viên' if created
+                       else 'Link đã gửi cho nhân viên vẫn dùng được (đã gia hạn thêm 2 ngày)',
             'data': {
                 'token': token,
                 'employee_form_url': employee_form_url,
-                'expires_at': onboarding.token_expires_at
+                'expires_at': onboarding.token_expires_at,
+                'reused': not created,
             }
         })
 
@@ -8646,14 +8653,13 @@ class OnboardingProcessViewSet(viewsets.ModelViewSet):
     def send_employee_email(self, request, pk=None):
         """
         Gửi email cho nhân viên với link điền thông tin
-        POST /api-hrm/onboardings/{id}/send-employee-email/
+        POST /api-hrm/onboardings/{id}/send_employee_email/
         """
-        
+
         onboarding = self.get_object()
-        
-        # Tạo token nếu chưa có
-        if not onboarding.employee_token:
-            onboarding.generate_employee_token()
+
+        # Link còn hạn thì giữ nguyên (gia hạn); chưa có / hết hạn thì tạo mới — không gửi link đã chết.
+        onboarding.ensure_employee_token()
         
         employee_form_url = onboarding.get_employee_form_url()
         
