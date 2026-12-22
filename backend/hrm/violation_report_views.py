@@ -185,6 +185,28 @@ def _merge_note(row):
     return f"(Còn bị tính thêm: {VIOLATION_LABEL.get(code, code)}.)"
 
 
+def _positive_int(value):
+    """id từ query/body: rỗng -> None; không phải số nguyên dương -> False (để trả 400 thay
+    vì để ORM nổ ValueError thành 500)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return False
+    try:
+        num = int(str(value).strip())
+    except (TypeError, ValueError):
+        return False
+    return num if num > 0 else False
+
+
+def _employee_from_body(request, select_related=()):
+    """Employee theo body['employee_id']; id sai kiểu hay không có đều trả None (-> 400)."""
+    emp_id = _positive_int(request.data.get("employee_id"))
+    if not emp_id:
+        return None
+    return Employee.objects.select_related(*select_related).filter(id=emp_id).first()
+
+
 def _month_range(year: int, month: int):
     first = _dt.date(year, month, 1)
     last = (_dt.date(year + 1, 1, 1) if month == 12
@@ -244,9 +266,14 @@ class LeaveViolationReportView(APIView):
             return Response({"error": "year/month phải là số"}, status=status.HTTP_400_BAD_REQUEST)
         if not (1 <= month <= 12):
             return Response({"error": "month phải từ 1 đến 12"}, status=status.HTTP_400_BAD_REQUEST)
+        # year=0 làm date(0, …) nổ 500.
+        if not (2000 <= year <= 2100):
+            return Response({"error": "year phải từ 2000 đến 2100"}, status=status.HTTP_400_BAD_REQUEST)
 
         first, last = _month_range(year, month)
-        dept_id = request.query_params.get("department_id")
+        dept_id = _positive_int(request.query_params.get("department_id"))
+        if dept_id is False:
+            return Response({"error": "department_id phải là số"}, status=status.HTTP_400_BAD_REQUEST)
 
         effective_date = _pc.resolve_effective_date(
             request.query_params.get("preview_effective_date")
@@ -1205,7 +1232,7 @@ class PenaltyOverrideView(APIView):
             return Response({"error": "Ngày không hợp lệ"},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        employee = Employee.objects.filter(id=request.data.get("employee_id")).first()
+        employee = _employee_from_body(request)
         if not employee:
             return Response({"error": "Không tìm thấy nhân viên"},
                             status=status.HTTP_400_BAD_REQUEST)
