@@ -618,9 +618,132 @@ class EmployeeState:
         return effective
 
     # ------------------------------------------------------------------
+    # Nghỉ không phép nửa ngày: bỏ buổi đã được duyệt nghỉ khỏi ca của ngày đó
+    # ------------------------------------------------------------------
+    def _half_day_absence_period(self, date_str: str):
+        """Buổi được duyệt NGHỈ KHÔNG PHÉP nửa ngày của `date_str`: 'MORNING' / 'AFTERNOON' /
+        'UNKNOWN' (đơn nửa ngày cũ không ghi buổi), hoặc None nếu ngày đó không có đơn nửa
+        ngày nào đã duyệt.
+
+        Nạp 1 query cho cả tháng, lần đầu cần tới (cache theo tháng)."""
+        if not date_str:
+            return None
+        month_key = str(date_str)[:7]
+        cache = getattr(self, "_half_day_absence_cache", None)
+        if cache is None:
+            cache = self._half_day_absence_cache = {}
+        if month_key not in cache:
+            from hrm.event_models import EmployeeEvent as _EE
+            periods = {}
+            try:
+                y, m = (int(x) for x in month_key.split("-"))
+                rows = _EE.objects.filter(
+                    employee__employee_id=self.employee_code,
+                    event_type=_EE.EventType.UNAUTHORIZED_ABSENCE,
+                    event_date__year=y, event_date__month=m,
+                    data__status="APPROVED",
+                ).values_list("event_date", "data")
+                for d, data in rows:
+                    data = data or {}
+                    period = (data.get("half_day_period") or "").upper()
+                    if period in ("MORNING", "AFTERNOON"):
+                        periods[d.isoformat()] = period
+                    elif data.get("expected_status") == "HALF_DAY":
+                        periods.setdefault(d.isoformat(), "UNKNOWN")
+            except Exception:
+                logger.exception(
+                    "[HalfDayAbsence] Lỗi nạp đơn nghỉ nửa ngày NV=%s tháng=%s -> bỏ qua",
+                    self.employee_code, month_key,
+                )
+            cache[month_key] = periods
+        return cache[month_key].get(str(date_str)[:10])
+
+    @staticmethod
+    def _midday_bounds(rules: list):
+        """(giờ hết ca sáng, giờ vào ca chiều) dạng 'HH:MM:SS' của bộ rule ca trong ngày,
+        hoặc (None, None) nếu không xác định được."""
+        shift_rules = [r for r in rules if r.get("rule_type") in ("SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON")]
+        by_type = {r.get("rule_type"): (r.get("conditions") or {}) for r in shift_rules}
+        if (
+            set(by_type) == {"SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON"}
+            and all(float(c.get("workday", 0.5)) < 1.0 for c in by_type.values())
+        ):
+            return by_type["SHIFT_RULE_MORNING"].get("end_time"), by_type["SHIFT_RULE_AFTERNOON"].get("start_time")
+        for c in by_type.values():
+            if c.get("break_start") and c.get("break_end"):
+                return c["break_start"], c["break_end"]
+        return None, None
+
+    @classmethod
+    def _actual_absence_period(cls, rules: list, period: str, check_in: str, check_out: str) -> str:
+        """Buổi nghỉ THỰC TẾ: đơn ghi nhầm buổi thì đảo lại theo giờ chấm (vd đơn "nghỉ
+        chiều" nhưng vào lúc 12:33 và làm hết buổi chiều → thật ra là nghỉ sáng; tin theo
+        đơn thì bỏ mất buổi chiều đã làm, còn 0 công)."""
+        morning_end, afternoon_start = cls._midday_bounds(rules)
+        if period == "AFTERNOON" and check_in and morning_end and str(check_in)[:8] >= str(morning_end)[:8]:
+            return "MORNING"
+        if period == "MORNING" and check_out and afternoon_start and str(check_out)[:8] <= str(afternoon_start)[:8]:
+            return "AFTERNOON"
+        return period
+
+    @staticmethod
+    def _apply_half_day_absence(rules: list, period: str) -> list:
+        """Ca của 1 ngày đã được duyệt nghỉ buổi `period` (MORNING/AFTERNOON): buổi nghỉ
+        không còn là giờ làm, nên không được tính đi muộn/về sớm hay công theo khung giờ của
+        buổi đó (vd nghỉ chiều nhưng vướng việc ra lúc 14:30 không bị tính về sớm so với giờ
+        hết ca chiều; nghỉ sáng đến lúc 11h không bị tính đi muộn). Giờ chấm thật giữ nguyên.
+
+        - Ca tách đôi (rule ca sáng + rule ca chiều): bỏ rule của buổi nghỉ.
+        - Ca liền khối có giờ nghỉ trưa (break_start/break_end): cắt ca tại giờ nghỉ trưa,
+          còn 0.5 công.
+        - Ca liền khối không có giờ nghỉ trưa: giữ nguyên (không có mốc cắt)."""
+        if period not in ("MORNING", "AFTERNOON"):
+            return rules
+        drop_type = "SHIFT_RULE_AFTERNOON" if period == "AFTERNOON" else "SHIFT_RULE_MORNING"
+        shift_rules = [r for r in rules if r.get("rule_type") in ("SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON")]
+        is_split = (
+            {r.get("rule_type") for r in shift_rules} == {"SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON"}
+            and all(float(r.get("conditions", {}).get("workday", 0.5)) < 1.0 for r in shift_rules)
+        )
+        out = []
+        for r in rules:
+            if r.get("rule_type") not in ("SHIFT_RULE_MORNING", "SHIFT_RULE_AFTERNOON"):
+                out.append(r)
+                continue
+            if is_split:
+                if r.get("rule_type") != drop_type:
+                    out.append(r)
+                continue
+            cond = r.get("conditions", {}) or {}
+            if float(cond.get("workday", 0.5)) >= 1.0 and cond.get("break_start") and cond.get("break_end"):
+                new_cond = dict(cond, workday=0.5)
+                if period == "AFTERNOON":
+                    new_cond["end_time"] = cond["break_start"]
+                else:
+                    new_cond["start_time"] = cond["break_end"]
+                out.append(dict(r, conditions=new_cond))
+            else:
+                out.append(r)
+        return out
+
+    # ------------------------------------------------------------------
     # Tự động nhận diện ca làm thực tế theo giờ checkin/checkout
     # ------------------------------------------------------------------
     def _resolve_effective_rules_for_event(self, event: Event) -> list:
+        """Rule áp cho `event` = rule ca theo ngày (_resolve_shift_rules_for_event) rồi bỏ
+        buổi đã được duyệt nghỉ không phép nửa ngày (_apply_half_day_absence)."""
+        rules = self._resolve_shift_rules_for_event(event)
+        if event.event_type != "attendance":
+            return rules
+        period = self._half_day_absence_period(event.data.get("date"))
+        if period in ("MORNING", "AFTERNOON"):
+            period = self._actual_absence_period(
+                rules, period, event.data.get("check_in"), event.data.get("check_out"),
+            )
+            return self._apply_half_day_absence(rules, period)
+        return rules
+
+    def _resolve_shift_rules_for_event(self, event: Event) -> list:
         """
         Trả về self.rules, trừ khi:
 
@@ -2323,6 +2446,20 @@ class EmployeeState:
                                 "[Explanation Approval Rule] Không đủ timeline (start=%s, end=%s) → 0.5 công",
                                 start_time, end_time,
                             )
+
+                # Quên chấm công vào ngày đã được duyệt nghỉ không phép nửa ngày: giờ vào/ra
+                # thật có thể lấn sang buổi nghỉ (vd nghỉ chiều nhưng vướng việc, ra 14:30) —
+                # timeline dài không có nghĩa là làm đủ ngày. Tối đa 0.5 công.
+                if (
+                    explanation_type in ("FORGOT", "INCOMPLETE_ATTENDANCE", "MACHINE_ERROR")
+                    and target_credit > 0.5
+                    and self._half_day_absence_period(event_date)
+                ):
+                    logger.info(
+                        "[Explanation Approval Rule] %s đã duyệt nghỉ nửa ngày -> giới hạn 0.5 công (timeline cho %.1f)",
+                        event_date, target_credit,
+                    )
+                    target_credit = 0.5
 
                 if is_over_quota:
                     target_credit -= over_quota_deduction
