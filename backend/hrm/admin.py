@@ -894,7 +894,7 @@ class EmployeePermissionAdmin(admin.ModelAdmin):
         ('Quyền xem Dashboard', {
             'fields': ('can_view_dashboard_overview', 'can_view_dashboard_employee',
                       'can_view_dashboard_recruitment', 'can_view_dashboard_insurance',
-                      'can_view_dashboard_asset'),
+                      'can_view_dashboard_asset', 'can_view_dashboard_overtime'),
             'classes': ('collapse',)
         }),
         ('Quyền quản lý tài sản', {

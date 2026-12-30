@@ -656,7 +656,8 @@ export default function Sidebar({ onCollapseChange, mobileOpen: sidebarOpen, onM
       employeePermission?.can_view_dashboard_employee ||
       employeePermission?.can_view_dashboard_recruitment ||
       employeePermission?.can_view_dashboard_insurance ||
-      employeePermission?.can_view_dashboard_asset
+      employeePermission?.can_view_dashboard_asset ||
+      employeePermission?.can_view_dashboard_overtime
     )) {
       return true;
     }

@@ -310,6 +310,7 @@ export interface EmployeePermissions {
   can_view_dashboard_recruitment?: boolean;
   can_view_dashboard_insurance?: boolean;
   can_view_dashboard_asset?: boolean;
+  can_view_dashboard_overtime?: boolean;
   has_any_permission: boolean;
   permission_summary: string;
 }

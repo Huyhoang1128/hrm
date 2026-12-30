@@ -7,6 +7,7 @@ from . import registration_views
 from . import shift_registration_views
 from . import deadline_exception_views
 from . import feedback_views
+from .overtime_stats import OvertimeStatsAPIView
 from .employee_change_views import EmployeeChangeRecordViewSet
 from .shift_plan_views import WeeklyShiftPlanViewSet
 from salary.payroll_finalization_views import (
@@ -198,6 +199,7 @@ urlpatterns = [
     ])),
     
     path('dashboard/', views.DashboardAPIView.as_view(), name='hrm-dashboard'),
+    path('dashboard/overtime-stats/', OvertimeStatsAPIView.as_view(), name='hrm-dashboard-overtime-stats'),
     path('attendance-app-download/', views.AttendanceAppDownloadConfigAPIView.as_view(), name='attendance-app-download'),
     path('public/stats/', views.PublicStatsAPIView.as_view(), name='hrm-public-stats'),
     path('current-company-config/', views.CurrentCompanyConfigAPIView.as_view(), name='current-company-config'),

@@ -37,6 +37,7 @@ export interface EmployeePermission {
   can_view_dashboard_recruitment?: boolean;
   can_view_dashboard_insurance?: boolean;
   can_view_dashboard_asset?: boolean;
+  can_view_dashboard_overtime?: boolean;
   has_any_permission: boolean;
   permission_summary?: string;
   notes: string;
@@ -111,6 +112,7 @@ export interface EmployeePermissionParams {
   can_view_dashboard_recruitment?: boolean;
   can_view_dashboard_insurance?: boolean;
   can_view_dashboard_asset?: boolean;
+  can_view_dashboard_overtime?: boolean;
   search?: string;
   ordering?: string;
 }
@@ -164,6 +166,7 @@ export interface BulkPermissionUpdate {
   can_view_dashboard_recruitment?: boolean;
   can_view_dashboard_insurance?: boolean;
   can_view_dashboard_asset?: boolean;
+  can_view_dashboard_overtime?: boolean;
   notes?: string;
 }
 
