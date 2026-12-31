@@ -27,6 +27,41 @@ export const attendanceAppDownloadAPI = {
   },
 };
 
+export interface OvertimePerson {
+  employee_id: number;
+  employee_code: string;
+  full_name: string;
+  department: string;
+  legal_entity: string; // mã pháp nhân hiện tại, '' = chưa có
+  hours: number;
+}
+
+/** Mã BE dùng cho nhóm nhân viên chưa gán pháp nhân (lọc + key trong by_legal_entity). */
+export const NO_LEGAL_ENTITY = '__NO_LEGAL_ENTITY__';
+
+export interface OvertimeLegalEntity {
+  code: string;
+  name: string;
+  total_hours: number;
+  employee_count: number;
+}
+
+export interface OvertimeStats {
+  year: number;
+  legal_entity: string | null;
+  legal_entities: OvertimeLegalEntity[]; // luôn là tổng cả năm của từng pháp nhân, không phụ thuộc bộ lọc
+  total_hours: number;
+  employee_count: number;
+  months: {
+    month: number;
+    hours: number;
+    employee_count: number;
+    top: OvertimePerson | null;
+    by_legal_entity: Record<string, number>;
+  }[];
+  top_employees: OvertimePerson[];
+}
+
 export const dashboardAPI = {
   getCTOStats: async (): Promise<any> => {
     const response: AxiosResponse<{ success: boolean; data: any }> =
@@ -42,6 +77,15 @@ export const dashboardAPI = {
   }): Promise<any> => {
     const response: AxiosResponse<any> =
       await managementApi.get('/api-hrm/dashboard/', { params });
+    return response.data;
+  },
+
+  // Thống kê tăng ca đã duyệt theo năm, chia theo pháp nhân — Admin / HCNS / quyền "Xem tab Tăng ca"
+  getOvertimeStats: async (year: number, legalEntity = ''): Promise<OvertimeStats> => {
+    const params: Record<string, string | number> = { year };
+    if (legalEntity) params.legal_entity = legalEntity;
+    const response: AxiosResponse<OvertimeStats> =
+      await managementApi.get('/api-hrm/dashboard/overtime-stats/', { params });
     return response.data;
   },
 

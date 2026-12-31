@@ -3547,6 +3547,7 @@ class EmployeePermissionSerializer(serializers.ModelSerializer):
             # Quyền xem tab Dashboard
             'can_view_dashboard_overview', 'can_view_dashboard_employee',
             'can_view_dashboard_recruitment', 'can_view_dashboard_insurance', 'can_view_dashboard_asset',
+            'can_view_dashboard_overtime',
 
             # Ghi chú và thông tin hệ thống
             'notes', 'created_at', 'updated_at', 'created_by', 'created_by_id', 'created_by_name',

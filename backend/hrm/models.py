@@ -3256,6 +3256,9 @@ class EmployeePermission(models.Model):
     can_view_dashboard_asset = models.BooleanField(
         default=False, verbose_name="Xem tab Tài sản"
     )
+    can_view_dashboard_overtime = models.BooleanField(
+        default=False, verbose_name="Xem tab Tăng ca"
+    )
 
     # Ghi chú
     notes = models.TextField(blank=True, verbose_name="Ghi chú về quyền hạn")
@@ -3353,6 +3356,8 @@ class EmployeePermission(models.Model):
             permissions.append("Dashboard: BHXH")
         if self.can_view_dashboard_asset:
             permissions.append("Dashboard: Tài sản")
+        if self.can_view_dashboard_overtime:
+            permissions.append("Dashboard: Tăng ca")
 
         return ", ".join(permissions) if permissions else "Không có quyền đặc biệt"
 

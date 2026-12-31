@@ -175,6 +175,7 @@ _EMPLOYEE_PERMISSION_FIELDS = [
     'can_manage_disciplinary_penalties',
     'can_view_dashboard_overview', 'can_view_dashboard_employee',
     'can_view_dashboard_recruitment', 'can_view_dashboard_insurance', 'can_view_dashboard_asset',
+    'can_view_dashboard_overtime',
 ]
 
 

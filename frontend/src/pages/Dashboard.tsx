@@ -18,6 +18,7 @@ import {
   ChartPieIcon,
   CheckCircleIcon,
   XMarkIcon,
+  ClockIcon,
 } from '@heroicons/react/24/outline';
 import {
   PieChart,
@@ -35,6 +36,7 @@ import {
 import { dashboardAPI, departmentsAPI, type Department } from '@/utils/api';
 import { useAuth } from '@/contexts/AuthContext';
 import HRStats from '../components/HRStats';
+import OvertimeStatsPanel from '../components/dashboard/OvertimeStatsPanel';
 import { AnimatedNum } from '../components/AnimatedNum';
 import { DonutCenter } from '../components/DonutCenter';
 import { ProgressBar } from '../components/ProgressBar';
@@ -496,7 +498,7 @@ const StatCard = ({
   );
 };
 
-type TabKey = 'overview' | 'employee' | 'recruitment' | 'insurance' | 'asset';
+type TabKey = 'overview' | 'employee' | 'recruitment' | 'insurance' | 'asset' | 'overtime';
 
 const TABS: { key: TabKey; label: string; icon: React.ElementType; permissionKey: string }[] = [
   { key: 'overview', label: 'Tổng quan', icon: Squares2X2Icon, permissionKey: 'can_view_dashboard_overview' },
@@ -504,6 +506,7 @@ const TABS: { key: TabKey; label: string; icon: React.ElementType; permissionKey
   { key: 'recruitment', label: 'Tuyển dụng', icon: UserPlusIcon, permissionKey: 'can_view_dashboard_recruitment' },
   { key: 'insurance', label: 'BHXH', icon: ShieldCheckIcon, permissionKey: 'can_view_dashboard_insurance' },
   { key: 'asset', label: 'Tài sản', icon: ChartPieIcon, permissionKey: 'can_view_dashboard_asset' },
+  { key: 'overtime', label: 'Tăng ca', icon: ClockIcon, permissionKey: 'can_view_dashboard_overtime' },
 ];
 
 const Dashboard = () => {
@@ -1731,6 +1734,9 @@ const Dashboard = () => {
           </div>
         </div>
       )}
+
+      {/* ── Tab: Tăng ca ── (tự tải dữ liệu riêng, không dùng bộ lọc ngày của Dashboard) */}
+      {activeTab === 'overtime' && <OvertimeStatsPanel />}
     </div>
   );
 };

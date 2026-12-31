@@ -44,6 +44,7 @@ const RoleCreate: React.FC = () => {
     can_view_dashboard_recruitment: false,
     can_view_dashboard_insurance: false,
     can_view_dashboard_asset: false,
+    can_view_dashboard_overtime: false,
     notes: '',
   });
 
@@ -94,6 +95,7 @@ const RoleCreate: React.FC = () => {
         can_view_dashboard_recruitment: permission.can_view_dashboard_recruitment || false,
         can_view_dashboard_insurance: permission.can_view_dashboard_insurance || false,
         can_view_dashboard_asset: permission.can_view_dashboard_asset || false,
+        can_view_dashboard_overtime: permission.can_view_dashboard_overtime || false,
         notes: permission.notes || '',
       }));
       setExistingPermissionId(permission.id);
@@ -149,7 +151,8 @@ const RoleCreate: React.FC = () => {
       formData.can_view_dashboard_employee ||
       formData.can_view_dashboard_recruitment ||
       formData.can_view_dashboard_insurance ||
-      formData.can_view_dashboard_asset;
+      formData.can_view_dashboard_asset ||
+      formData.can_view_dashboard_overtime;
 
     if (!hasAnyPermission) {
       newErrors.permissions = 'Vui lòng chọn ít nhất một quyền';
@@ -222,6 +225,7 @@ const RoleCreate: React.FC = () => {
       can_view_dashboard_recruitment: true,
       can_view_dashboard_insurance: true,
       can_view_dashboard_asset: true,
+      can_view_dashboard_overtime: true,
     }));
   };
 
@@ -248,6 +252,7 @@ const RoleCreate: React.FC = () => {
       can_view_dashboard_recruitment: false,
       can_view_dashboard_insurance: false,
       can_view_dashboard_asset: false,
+      can_view_dashboard_overtime: false,
     }));
   };
 
@@ -278,6 +283,7 @@ const RoleCreate: React.FC = () => {
         can_view_dashboard_recruitment: permission.can_view_dashboard_recruitment || false,
         can_view_dashboard_insurance: permission.can_view_dashboard_insurance || false,
         can_view_dashboard_asset: permission.can_view_dashboard_asset || false,
+        can_view_dashboard_overtime: permission.can_view_dashboard_overtime || false,
         notes: permission.notes || '',
       }));
       setExistingPermissionId(permission.id);
@@ -308,6 +314,7 @@ const RoleCreate: React.FC = () => {
           can_view_dashboard_recruitment: false,
           can_view_dashboard_insurance: false,
           can_view_dashboard_asset: false,
+          can_view_dashboard_overtime: false,
           notes: '',
         }));
         setExistingPermissionId(null);
@@ -360,6 +367,7 @@ const RoleCreate: React.FC = () => {
         can_view_dashboard_recruitment: formData.can_view_dashboard_recruitment,
         can_view_dashboard_insurance: formData.can_view_dashboard_insurance,
         can_view_dashboard_asset: formData.can_view_dashboard_asset,
+        can_view_dashboard_overtime: formData.can_view_dashboard_overtime,
         notes: formData.notes,
       };
 
@@ -442,6 +450,7 @@ const RoleCreate: React.FC = () => {
         { id: 'can_view_dashboard_recruitment', label: 'Xem tab Tuyển dụng', description: 'Hiển thị tab Tuyển dụng trên Dashboard' },
         { id: 'can_view_dashboard_insurance', label: 'Xem tab BHXH', description: 'Hiển thị tab BHXH trên Dashboard' },
         { id: 'can_view_dashboard_asset', label: 'Xem tab Tài sản', description: 'Hiển thị tab Tài sản trên Dashboard' },
+        { id: 'can_view_dashboard_overtime', label: 'Xem tab Tăng ca', description: 'Hiển thị tab Tăng ca (giờ tăng ca theo tháng, pháp nhân, người nhiều nhất) trên Dashboard' },
       ],
     },
   ];
